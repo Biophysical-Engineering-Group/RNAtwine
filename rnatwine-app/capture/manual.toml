@@ -1,0 +1,567 @@
+# Capture script: the pictures of the user manual, light and dark. Each shot is named for the
+# manual site's figure slot (rnatwine-manual/capture-slots.json: <slot>-light.png and
+# <slot>-dark.png) and carries its caption; a few extras keep names of their own.
+#
+#   bin/RNAtwine.app/Contents/MacOS/RNAtwine --capture rnatwine-app/capture/manual.toml <out dir>
+#
+# The app opens its own window at [window]'s size (points) and scale (pixels per point), puts
+# each [[shot]]'s state on screen, waits until nothing is computing and the drawing has reached
+# the GPU, and writes the window to <out dir>/<name>.png, with manifest.json (file, section,
+# caption, size, the 3D view's rectangle) and capture.log. Keep the window in front until it
+# closes; Esc stops the run. Every key is described in docs/app.md ("Capture mode"); si.toml's
+# header lists them in brief. A shot naming the same design, setup, run and relax as the one
+# before keeps its session; any other opens afresh, so the shots are ordered by session.
+# Three sessions relax in the run: the young tile from its setup (and again from its run file,
+# for two runs to compare) and the three-tile design for the map, about a minute in all.
+# The run files and references below are outside the repository: edit [paths] to move them.
+
+library = "../../library/designs"
+
+[window]
+width = 1440
+height = 900
+ppp = 2.0
+
+[paths]
+runs = "~/ClaudeScience/RNAmodeling/captures/inputs/runs"
+refs = "~/ClaudeScience/RNAmodeling/RCSB Origami"
+
+[[shot]]
+name = "open-library"
+section = "open"
+caption = "The Open step on the design library. Each card gives a design's size, its kissing loops and its saved setups; typing part of a name filters the cards."
+themes = ["light", "dark"]
+step = "open"
+
+[[shot]]
+name = "open-formats"
+section = "open"
+caption = "Open... and, under it, the kinds of file it reads."
+themes = ["light", "dark"]
+design = "6HBC_prog"
+step = "open"
+colour = "plain"
+
+[[shot]]
+name = "open-drawn"
+section = "open"
+caption = "A design just opened, drawn as pyFuRNAce drew it. The label under the view reads AS DRAWN, and loop handles mark the loops that still need a role."
+themes = ["light", "dark"]
+design = "6HBC_prog"
+step = "build"
+page = "start"
+colour = "plain"
+camera = { yaw = 20, pitch = -25 }
+
+[[shot]]
+name = "start-window"
+section = "getting-started"
+caption = "The RNAtwine window with a design open. The steps rail runs down the left, the 3D view and its toolbar fill the middle, the side panel on the right holds the page of the step that is on, and the status line runs along the bottom."
+themes = ["light", "dark"]
+design = "6HBC_prog"
+step = "build"
+page = "tile"
+colour = "strand"
+camera = { yaw = 20, pitch = -25 }
+
+[[shot]]
+name = "build-setups"
+section = "build"
+caption = "The Build start screen. One card for each kind of setup, with what it relaxes, and the design's saved setups below them."
+themes = ["light", "dark"]
+design = "6HBC_prog"
+step = "build"
+page = "start"
+colour = "plain"
+
+[[shot]]
+name = "build-loops"
+section = "build"
+caption = "The Kissing loops table. Loops the drawing leaves open come first under Needs a decision, each with its role switch (close, open, join), the isomer toggle and its drawn gap; the loops drawn closed are folded below."
+themes = ["light", "dark"]
+design = "6HBC_prog"
+step = "build"
+page = "tile"
+colour = "plain"
+
+[[shot]]
+name = "build-handles"
+section = "build"
+caption = "Loop handles over the view. A filled sapphire disc closes, a hollow one is left open, a gold one joins copies, and a dashed disc with a question mark still needs a role. The loop under the pointer shows its role and a dashed arc to its other half."
+themes = ["light", "dark"]
+design = "6HBC_prog"
+step = "build"
+page = "tile"
+colour = "plain"
+handle = "hover"
+camera = { yaw = 20, pitch = -25 }
+
+[[shot]]
+name = "build-loop-pinned"
+section = "build"
+caption = "A loop pinned by a click on its handle: highlighted in the view and found in the loop table."
+themes = ["light", "dark"]
+design = "6HBC_prog"
+step = "build"
+page = "tile"
+colour = "plain"
+handle = "pin"
+camera = { yaw = 20, pitch = -25 }
+
+[[shot]]
+name = "build-lattice"
+section = "build"
+caption = "Tube or sheet. The shape, the sites to the rows above and below, the rows and the tiles along each row, the seam, the face turned out and the start."
+themes = ["light", "dark"]
+design = "6HBC_prog"
+step = "build"
+page = "lattice"
+colour = "plain"
+
+[[shot]]
+name = "edit-start"
+section = "edit"
+caption = "The Edit step before editing, with Start editing and, for a pyFuRNAce design, whether the saved design will get its pyFuRNAce .json."
+themes = ["light", "dark"]
+design = "6HBC_prog"
+step = "edit"
+colour = "plain"
+
+[[shot]]
+name = "edit-stem"
+section = "edit"
+caption = "A paired nucleotide selected in Edit. The panel names it and its helix, with -1 bp and +1 bp, +1 nt for a bulge, the base pair to add, and the options for relaxing after each edit."
+themes = ["light", "dark"]
+design = "6HBC_prog"
+step = "edit"
+colour = "plain"
+edit = true
+select = 369
+
+[[shot]]
+name = "edit-slide"
+section = "edit"
+caption = "A kissing loop selected through its handle, with Slide +1 bp and Slide -1 bp, which move one pair from one hairpin stem to the other."
+themes = ["light", "dark"]
+design = "6HBC_prog"
+step = "edit"
+colour = "plain"
+edit = true
+select = 520
+
+[[shot]]
+name = "edit-save"
+section = "edit"
+caption = "Saving the edited design as a new folder beside the original."
+themes = ["light", "dark"]
+design = "6HBC_prog"
+step = "edit"
+colour = "plain"
+edit = true
+select = 520
+apply = "slide+"
+
+[[shot]]
+name = "build-dimer"
+section = "build"
+caption = "Build > Dimer, ring or chain from the saved type-1 dimer setup: two copies joined reciprocally through loop 5."
+themes = ["light", "dark"]
+design = "6HBC_prog"
+setup = "type1_dimer_9SD9"
+step = "build"
+page = "setup"
+colour = "plain"
+camera = { yaw = 20, pitch = -25 }
+
+[[shot]]
+name = "build-relax-progress"
+section = "build"
+caption = "A relax in progress. The twine bar shows how far the whole run has come; under it, what is relaxing and its stage, the time so far against the time expected, Cancel relax and the folded Details."
+themes = ["light", "dark"]
+design = "6HBC_prog"
+setup = "young_7PTK_other_isomer"
+relax = true
+relax_capture_s = 6
+step = "build"
+page = "setup"
+colour = "plain"
+camera = { yaw = 20, pitch = -25 }
+
+[[shot]]
+name = "start-first-relax"
+section = "getting-started"
+caption = "A tile after its first relax. Inspect opens on This run, with the four numbers that judge the result and the kissing-loop table; the label under the view reads RELAXED, run"
+themes = ["light", "dark"]
+design = "6HBC_prog"
+setup = "young_7PTK_other_isomer"
+relax = true
+step = "inspect"
+page = "run"
+
+[[shot]]
+name = "start-settings"
+section = "getting-started"
+caption = "Settings, at the foot of the rail, sets how many CPU cores a relax draws on."
+themes = ["light", "dark"]
+design = "6HBC_prog"
+setup = "young_7PTK_other_isomer"
+relax = true
+step = "inspect"
+window = "settings"
+
+[[shot]]
+name = "faq-unsaved-badge"
+section = "troubleshooting"
+caption = "The badge on the Export step counting the runs not yet saved."
+themes = ["light", "dark"]
+design = "6HBC_prog"
+setup = "young_7PTK_other_isomer"
+relax = true
+step = "inspect"
+page = "run"
+
+[[shot]]
+name = "export-quit"
+section = "export"
+caption = "Closing the window with unsaved runs. The dialog offers Go to Export, Quit without saving or Cancel."
+themes = ["light", "dark"]
+design = "6HBC_prog"
+setup = "young_7PTK_other_isomer"
+relax = true
+step = "export"
+window = "quit"
+
+[[shot]]
+name = "inspect-this-run"
+section = "inspect"
+caption = "This run. The metrics of the run on screen, then the kissing loops, counted by outcome and listed one by one with gap, twist error and outcome."
+themes = ["light", "dark"]
+run = "{runs}/young_7PTK_other_isomer.rtrun"
+step = "inspect"
+page = "run"
+
+[[shot]]
+name = "inspect-drawn-relaxed"
+section = "inspect"
+caption = "A relaxed run with Drawn chosen in the toolbar. The view shows the shape the relax started from, in the same frame as the relaxed structure, and clashes are hidden."
+themes = ["light", "dark"]
+run = "{runs}/young_7PTK_other_isomer.rtrun"
+step = "inspect"
+geometry = "drawn"
+colour = "plain"
+camera = { yaw = 20, pitch = -25 }
+
+[[shot]]
+name = "inspect-card"
+section = "inspect"
+caption = "The card of a selected paired nucleotide. The selection is gold and its partner sky blue; the card gives the pair, the context along the strand, how far the relax moved the nucleotide and, with full atoms built, its conformation."
+themes = ["light", "dark"]
+run = "{runs}/young_7PTK_other_isomer.rtrun"
+step = "inspect"
+page = "run"
+atoms = true
+select = "front"
+camera = { yaw = 20, pitch = -25 }
+
+[[shot]]
+name = "inspect-flexibility"
+section = "inspect"
+caption = "Color by flexibility. Teal to red is the thermal fluctuation of each nucleotide on a log scale, from the 2nd to the 98th percentile; the caption gives both ends in nm."
+themes = ["light", "dark"]
+run = "{runs}/young_7PTK_other_isomer.rtrun"
+step = "inspect"
+colour = "flexibility"
+window = "view_options"
+camera = { yaw = 20, pitch = -25 }
+
+[[shot]]
+name = "inspect-thermal-motion"
+section = "inspect"
+caption = "Thermal motion. The relaxed structure swings along its softest collective motions; the knob in View options sets how far."
+themes = ["light", "dark"]
+run = "{runs}/young_7PTK_other_isomer.rtrun"
+step = "inspect"
+view = "twine"
+colour = "flexibility"
+thermal = true
+window = "view_options"
+camera = { yaw = 20, pitch = -25 }
+wait_s = 1.0
+
+[[shot]]
+name = "view-toolbar"
+section = "view"
+caption = "The toolbar over the view. On the left, what is drawn (Drawn or Relaxed, and Coarse, Twine or Full atom); on the right, how (Color, Thermal motion, View options, Camera)."
+themes = ["light", "dark"]
+run = "{runs}/young_7PTK_other_isomer.rtrun"
+step = "inspect"
+view = "twine"
+colour = "plain"
+camera = { yaw = 20, pitch = -25 }
+
+[[shot]]
+name = "view-coarse"
+section = "view"
+caption = "The coarse view, one sphere per nucleotide, with base pairs, kissing-loop bonds and crossovers drawn as rods."
+themes = ["light", "dark"]
+run = "{runs}/young_7PTK_other_isomer.rtrun"
+step = "inspect"
+view = "coarse"
+colour = "plain"
+camera = { yaw = 20, pitch = -25 }
+
+[[shot]]
+name = "view-twine"
+section = "view"
+caption = "The twine view. Each strand is one tube shaded as three-ply laid twine."
+themes = ["light", "dark"]
+run = "{runs}/young_7PTK_other_isomer.rtrun"
+step = "inspect"
+view = "twine"
+colour = "plain"
+camera = { yaw = 20, pitch = -25 }
+
+[[shot]]
+name = "view-tube"
+section = "view"
+caption = "The twine as plain tubes (View options)."
+themes = ["light", "dark"]
+run = "{runs}/young_7PTK_other_isomer.rtrun"
+step = "inspect"
+view = "tube"
+colour = "plain"
+camera = { yaw = 20, pitch = -25 }
+
+[[shot]]
+name = "view-full-atom"
+section = "view"
+caption = "The full-atom view of the relaxed structure, in ball-and-stick."
+themes = ["light", "dark"]
+run = "{runs}/young_7PTK_other_isomer.rtrun"
+step = "inspect"
+view = "atom"
+camera = { yaw = 20, pitch = -25 }
+
+[[shot]]
+name = "view-options"
+section = "view"
+caption = "The View options window. The caption of the color mode, the model's size and style, what is shown, and the thermal-motion knob."
+themes = ["light", "dark"]
+run = "{runs}/young_7PTK_other_isomer.rtrun"
+step = "inspect"
+view = "twine"
+window = "view_options"
+
+[[shot]]
+name = "view-camera"
+section = "view"
+caption = "The Camera window. Reset view, the four views along the structure's axes, the turntable, and the lighting with its lamp dial and three knobs."
+themes = ["light", "dark"]
+run = "{runs}/young_7PTK_other_isomer.rtrun"
+step = "inspect"
+view = "twine"
+window = "camera"
+lamp = { azimuth = 165, elevation = 25 }
+
+[[shot]]
+name = "view-themes"
+section = "view"
+caption = "One design on the light ground and on the dark one. On paper the model's outline is darkened and its palest colors deepened."
+themes = ["light", "dark"]
+run = "{runs}/young_7PTK_other_isomer.rtrun"
+step = "inspect"
+view = "twine"
+colour = "plain"
+camera = { yaw = 35, pitch = -30, zoom = 1.1 }
+
+[[shot]]
+name = "concepts-about"
+section = "concepts"
+caption = "The About window. What RNAtwine is, its model in three paragraphs, the model's figures and the credits."
+themes = ["light", "dark"]
+run = "{runs}/young_7PTK_other_isomer.rtrun"
+step = "inspect"
+window = "about"
+
+[[shot]]
+name = "concepts-loop-closing"
+section = "concepts"
+caption = "A relaxed tile with its drawing as a pale overlay (View options, drawn model). The relax has closed the kissing loops onto their templates and spread the strain through the tile."
+themes = ["light", "dark"]
+run = "{runs}/young_7PTK_other_isomer.rtrun"
+step = "inspect"
+drawn_model = true
+camera = { yaw = 20, pitch = -25 }
+
+[[shot]]
+name = "colour-plain"
+section = "view"
+caption = "Color: plain."
+themes = ["light", "dark"]
+run = "{runs}/young_7PTK_other_isomer.rtrun"
+step = "inspect"
+colour = "plain"
+camera = { yaw = 20, pitch = -25 }
+
+[[shot]]
+name = "colour-displacement"
+section = "view"
+caption = "Color: displacement from the drawing, percentile-ranked."
+themes = ["light", "dark"]
+run = "{runs}/young_7PTK_other_isomer.rtrun"
+step = "inspect"
+colour = "displacement"
+camera = { yaw = 20, pitch = -25 }
+
+[[shot]]
+name = "colour-strand"
+section = "view"
+caption = "Color: place along each strand, 5' to 3'."
+themes = ["light", "dark"]
+run = "{runs}/young_7PTK_other_isomer.rtrun"
+step = "inspect"
+colour = "strand"
+camera = { yaw = 20, pitch = -25 }
+
+[[shot]]
+name = "build-blocks"
+section = "build"
+caption = "From runs. Saved runs as blocks, the joins between blocks, and Place, which fits each block at its joins and shows where the relax would start."
+themes = ["light", "dark"]
+run = "{runs}/young_7PTK_other_isomer.rtrun"
+step = "build"
+page = "blocks"
+colour = "plain"
+blocks = 2
+
+[[shot]]
+name = "inspect-compare-structure"
+section = "inspect"
+caption = "A relaxed tile compared with its deposited structure. The reference is drawn in pale lilac over the model, and each nucleotide is colored by its distance to it."
+themes = ["light", "dark"]
+run = "{runs}/young_7PTK_other_isomer.rtrun"
+reference = "{refs}/7ptk 6HB Young 5.18A.cif"
+overlay = true
+step = "inspect"
+page = "compare"
+colour = "reference"
+camera = { yaw = 20, pitch = -25 }
+
+[[shot]]
+name = "colour-reference"
+section = "view"
+caption = "Color: distance from the reference compared with (here 7PTK), the trace off."
+themes = ["light", "dark"]
+run = "{runs}/young_7PTK_other_isomer.rtrun"
+reference = "{refs}/7ptk 6HB Young 5.18A.cif"
+overlay = false
+step = "inspect"
+page = "compare"
+colour = "reference"
+camera = { yaw = 20, pitch = -25 }
+
+[[shot]]
+name = "inspect-runs"
+section = "inspect"
+caption = "The session's runs, with the comparison of two of them opened by compare to."
+themes = ["light", "dark"]
+run = "{runs}/young_7PTK_other_isomer.rtrun"
+relax = true
+step = "inspect"
+page = "runs"
+compare_runs = true
+
+[[shot]]
+name = "export-runs"
+section = "export"
+caption = "Export's list of the session's runs, each with its energy, how it ended, whether it is saved and whether it is on screen, with View and Save..., and Save all unsaved... below."
+themes = ["light", "dark"]
+run = "{runs}/young_7PTK_other_isomer.rtrun"
+relax = true
+step = "export"
+
+[[shot]]
+name = "export-structures"
+section = "export"
+caption = "Structures of the run on screen. The relaxed .dat, the relaxed pyFuRNAce .json and the full-atom PDB of the geometry chosen over the view."
+themes = ["light", "dark"]
+run = "{runs}/young_7PTK_other_isomer.rtrun"
+relax = true
+step = "export"
+
+[[shot]]
+name = "export-image"
+section = "export"
+caption = "The Image and Twine model sections. The image is the view at one, two or four times its size; the twine model is a .glb mesh in the colors on screen."
+themes = ["light", "dark"]
+run = "{runs}/young_7PTK_other_isomer.rtrun"
+relax = true
+step = "export"
+
+[[shot]]
+name = "inspect-assembly"
+section = "inspect"
+caption = "An assembly relaxed: the type-1 dimer, its copies in alternate colors, with each joined loop's gap and twist error."
+themes = ["light", "dark"]
+run = "{runs}/type1_dimer_9SD9.rtrun"
+step = "inspect"
+page = "run"
+view = "twine"
+colour = "plain"
+camera = { yaw = 20, pitch = -25 }
+
+[[shot]]
+name = "build-copies"
+section = "build"
+caption = "Dimer, ring or chain. The copy count, the topology (ring, chain or strip) and, for each joined site, the site it pairs with on the next copy."
+themes = ["light", "dark"]
+design = "ExBa_7JQQ_K"
+setup = "ring4_aform_M2"
+step = "build"
+page = "setup"
+colour = "plain"
+
+[[shot]]
+name = "inspect-compare-map"
+section = "inspect"
+caption = "A relaxed model fitted into a cryo-EM density map, the map's contour drawn as dots."
+themes = ["light", "dark"]
+design = "5HTB_3X"
+setup = "sheet_EMD-13592"
+relax = true
+reference = "{refs}/emd_13592-5HTB-3X.map"
+overlay = true
+step = "inspect"
+page = "compare"
+colour = "reference"
+
+[[shot]]
+name = "faq-no-role"
+section = "troubleshooting"
+caption = "Relax refused because loops have no role. The loops wait under Needs a decision in Build, marked as needing a role, and the status line counts them."
+themes = ["light", "dark"]
+design = "RA_sd_L1"
+press_relax = true
+step = "build"
+page = "tile"
+colour = "plain"
+
+[[shot]]
+name = "edit-roles"
+section = "edit"
+caption = "An edit held because a loop has no role. Each such loop is listed with its size and the distance between its halves, and three buttons give it a role."
+themes = ["light", "dark"]
+design = "RA_sd_L1"
+step = "edit"
+colour = "plain"
+edit = true
+select = 13
+apply = "+1bp"
+
+[[shot]]
+name = "open-import"
+section = "open"
+caption = "The Import structure window for a deposited structure, with the patches, the dot-bracket, the kissing loops and locked regions to keep or decline, and the quality of the rebuilt model against the input."
+themes = ["light", "dark"]
+open = "{refs}/7ptk.pdb"
+step = "open"

@@ -253,6 +253,10 @@ pub struct ExportReport {
     /// Exporter stacks after seam spanning: `(n_bp, n_segments_joined)`; above one, the stack
     /// spans that many design-coaxial seams plus one.
     pub stack_runs: Vec<(usize, usize)>,
+    /// Where a coarse segment was cut into two exporter stacks because both strands end at
+    /// that step: `(last pair before, first pair after)`, in stack order. Empty unless the
+    /// design numbers two duplexes so their pairs run on ([`place::cut_at_double_nicks`]).
+    pub stack_cuts: Vec<((usize, usize), (usize, usize))>,
     /// Per-KL placement diagnostics.
     pub kl_report: Vec<KlPlacement>,
     /// Per-body refit diagnostics.
@@ -346,9 +350,19 @@ pub fn export_observed(
     let mut fit: Vec<StackFit> = Vec::new();
     let mut chain: Vec<StackChainFit> = Vec::new();
     let mut joins: Vec<StackJoin> = Vec::new();
-    // The exporter's stacks are the coarse model's segments, one run each.
-    let runs: Vec<(Vec<(usize, usize)>, usize)> =
-        case.segments.iter().map(|s| (s.clone(), 1usize)).collect();
+    // The exporter's stacks are the coarse model's segments, one run each, cut where both
+    // strands end at one step (`place::cut_at_double_nicks`).
+    let mut stack_cuts: Vec<((usize, usize), (usize, usize))> = Vec::new();
+    let mut runs: Vec<(Vec<(usize, usize)>, usize)> = Vec::new();
+    for s in &case.segments {
+        let parts = place::cut_at_double_nicks(s, &case.strands);
+        for w in parts.windows(2) {
+            if let (Some(&before), Some(&after)) = (w[0].last(), w[1].first()) {
+                stack_cuts.push((before, after));
+            }
+        }
+        runs.extend(parts.into_iter().map(|p| (p, 1usize)));
+    }
     let stack_runs: Vec<(usize, usize)> = runs.iter().map(|(r, k)| (r.len(), *k)).collect();
     // One fan-out over the stacks, merged in stack order: each fit reads only shared inputs and
     // claims only its own nucleotides, so merging by index keeps the results sequential.
@@ -632,6 +646,7 @@ pub fn export_observed(
         n_stacks: stack_runs.len(),
         stack_fit: fit,
         stack_runs,
+        stack_cuts,
         stack_chain: chain,
         stack_joins: joins,
         kl_report: kl_rep,

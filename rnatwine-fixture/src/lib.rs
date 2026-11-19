@@ -249,6 +249,85 @@ pub fn two_open_loops(tag: &str) -> Fixture {
     write(tag, &Plan { loops: Loops::TwoOpenAcrossHelices, ..Plan::default() })
 }
 
+/// Base pairs in each duplex of [`double_nick`].
+pub const NICKED_DUPLEX_BP: usize = 4;
+
+/// Axis-to-axis distance of [`double_nick`]'s two duplexes, nm: side by side, well clear of
+/// stacking.
+pub const DOUBLE_NICK_SEP_NM: f64 = 3.0;
+
+/// Two duplexes side by side on parallel axes, four strands, numbered so the base pairs run on
+/// from one duplex into the other: strand 1 climbs duplex X, strand 2 climbs duplex Y, strand 3
+/// comes back down Y and strand 4 down X. The dot-bracket reads `((((&((((&))))&))))`, so a
+/// segmenter grouping pairs by number alone sees one stack in which both strands end at one
+/// step. Strand boundaries come from the dot-bracket's separators; there is no topology file.
+#[must_use]
+pub fn double_nick(tag: &str) -> Fixture {
+    let dir = scratch(tag);
+    let name = "fixture";
+    let n = NICKED_DUPLEX_BP;
+    let x = Piece { n_bp: n, flip: false, azimuth: 0.0, offset: [0.0; 3] };
+    let y = Piece { n_bp: n, flip: false, azimuth: 0.0, offset: [DOUBLE_NICK_SEP_NM, 0.0, 0.0] };
+    let (xa, xb) = x.coords();
+    let (ya, yb) = y.coords();
+    let up = x.axis();
+    let down = scale(up, -1.0);
+    // Strand B of each duplex runs 5'->3' in descending base-pair order.
+    let runs: [(Vec<[f64; 3]>, [f64; 3]); 4] = [
+        (xa, up),
+        (ya, up),
+        (yb.into_iter().rev().collect(), down),
+        (xb.into_iter().rev().collect(), down),
+    ];
+    let mut pos_nm: Vec<[f64; 3]> = Vec::with_capacity(4 * n);
+    let mut axis: Vec<[f64; 3]> = Vec::with_capacity(4 * n);
+    for (sites, dir_axis) in runs {
+        axis.extend(std::iter::repeat_n(dir_axis, sites.len()));
+        pos_nm.extend(sites);
+    }
+    // X pairs strand 1 with strand 4, Y strand 2 with strand 3.
+    let mut pairs: Vec<(usize, usize)> =
+        (0..n).map(|k| (k, 4 * n - 1 - k)).chain((0..n).map(|k| (n + k, 3 * n - 1 - k))).collect();
+    pairs.sort_unstable();
+
+    let mut seq = vec!['A'; 4 * n];
+    for (m, &(i, j)) in pairs.iter().enumerate() {
+        let (a, b) = if m % 2 == 0 { ('G', 'C') } else { ('A', 'U') };
+        seq[i] = a;
+        seq[j] = b;
+    }
+    let strand = |k: usize| -> String { seq[k * n..(k + 1) * n].iter().collect() };
+    let sequence = (0..4).map(strand).collect::<Vec<_>>().join("&");
+    let (open, close) = ("(".repeat(n), ")".repeat(n));
+    let structure = [open.clone(), open, close.clone(), close].join("&");
+
+    let dat = dir.join(format!("{name}.dat"));
+    std::fs::write(&dat, dat_text(&pos_nm, &axis, &pairs)).expect("fixture dat");
+    let forces = dir.join(format!("{name}_forces.txt"));
+    std::fs::write(&forces, forces_text(&pairs)).expect("fixture forces");
+    let txt = dir.join(format!("{name}.txt"));
+    std::fs::write(
+        &txt,
+        format!(
+            ">{name}\nSequence:\n{sequence}\nStructure:\n{structure}\nPseudoknots info:\n{{}}\n"
+        ),
+    )
+    .expect("fixture txt");
+
+    Fixture {
+        dir,
+        dat,
+        forces,
+        txt,
+        n_nt: 4 * n,
+        pairs,
+        structure,
+        sequence,
+        keys: Vec::new(),
+        ranges: Vec::new(),
+    }
+}
+
 /// The design shapes a solve test picks from, by label: `"open"` for a loop built far from
 /// its cage, `"bare"` for a closed loop whose pairs were never annotated, anything else for a
 /// closed, fully annotated design. One naming scheme, so two tests never share scratch files.

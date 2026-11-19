@@ -5356,6 +5356,9 @@ pub struct ExportSummary {
     /// Exporter stacks as `(n_bp, coarse segments joined)`; an entry above one
     /// spans that many design-coaxial seams plus one.
     pub stack_runs: Vec<(usize, usize)>,
+    /// Coarse segments cut into two exporter stacks where both strands end at one step:
+    /// `(last pair before, first pair after)`.
+    pub stack_cuts: Vec<((usize, usize), (usize, usize))>,
     /// Heavy-atom steric contacts on the coordinates written.
     pub steric: rnatwine_pdb::steric::StericReport,
     /// Crossover restrained bond-angle statistics on the same coordinates.
@@ -5488,6 +5491,18 @@ impl ExportSummary {
                 c.drift_first_ang,
                 c.drift_last_ang,
                 rnatwine_pdb::place::CHAIN_REJECT_RMS_ANG,
+            ));
+        }
+        if !self.stack_cuts.is_empty() {
+            let at: Vec<String> = self
+                .stack_cuts
+                .iter()
+                .map(|((a, b), (c, d))| format!("{a}-{b} | {c}-{d}"))
+                .collect();
+            s.push_str(&format!(
+                "\n  {} stack(s) cut where both strands end at one step, each side fitted as its own helix: pairs {}",
+                at.len(),
+                at.join(", ")
             ));
         }
         s
@@ -6141,6 +6156,7 @@ fn summarise_export(
         },
         stack_fit: rep.export.stack_fit.clone(),
         stack_runs: rep.export.stack_runs.clone(),
+        stack_cuts: rep.export.stack_cuts.clone(),
         stack_chain: rep.export.stack_chain.clone(),
         stack_joins: rep.export.stack_joins.clone(),
         steric: rep.steric.clone(),

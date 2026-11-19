@@ -96,6 +96,7 @@ fn the_export_summary_line_carries_all_four_numbers() {
         placement_census: vec![("stacks", 22), ("linkers", 11)],
         // `stack_runs` is one entry per coarse segment.
         stack_runs: vec![(11, 1), (22, 1)],
+        stack_cuts: Vec::new(),
         stack_fit: vec![rnatwine_pdb::place::StackFit {
             n_bp: 11,
             rms_straight: 0.88,
@@ -203,6 +204,14 @@ fn the_export_summary_line_carries_all_four_numbers() {
         kinds.push(row.split(',').next().expect("a kind"));
     }
     assert_eq!(kinds, ["piece", "stack", "join", "join"]);
+    // A cut is named only when the exporter made one.
+    assert!(!k.contains("both strands end"), "no cut, no cut note: {k:?}");
+    let mut s = s;
+    s.stack_cuts = vec![((3, 12), (4, 11))];
+    let k = s.stack_line();
+    for token in ["1 stack(s) cut where both strands end at one step", "3-12 | 4-11"] {
+        assert!(k.contains(token), "{token} missing from {k:?}");
+    }
 }
 
 #[test]

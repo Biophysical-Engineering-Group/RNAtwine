@@ -450,3 +450,19 @@ fn a_rigid_motion_leaves_no_fit_residual_and_a_reshaping_does() {
     assert!(fit_residual(&a, &c) > SOURCE_FIT_TOL_ANG);
     assert!(fit_residual(&a[..2], &b[..2]).is_infinite());
 }
+
+#[test]
+fn a_stack_is_cut_only_where_both_strands_end() {
+    use rnatwine_core::model::strands::{StrandSource, Strands};
+    // Two four-pair duplexes numbered on: pairs 3-12 and 4-11 are consecutive by number.
+    let seg: Vec<(usize, usize)> =
+        (0..4).map(|k| (k, 15 - k)).chain((0..4).map(|k| (4 + k, 11 - k))).collect();
+    let four = Strands::from_starts(&[0, 4, 8, 12], 16, StrandSource::DotBracket).expect("strands");
+    assert_eq!(cut_at_double_nicks(&seg, &four), vec![seg[..4].to_vec(), seg[4..].to_vec()]);
+    // 3|4 ends a strand but 11-12 is still covalent: a nick, which keeps the stack whole.
+    let nick = Strands::from_starts(&[0, 4], 16, StrandSource::DotBracket).expect("strands");
+    assert_eq!(cut_at_double_nicks(&seg, &nick), vec![seg.clone()]);
+    // One molecule is never cut, and an empty segment gives no stack.
+    assert_eq!(cut_at_double_nicks(&seg, &Strands::single(16)), vec![seg.clone()]);
+    assert!(cut_at_double_nicks(&[], &four).is_empty());
+}

@@ -6,6 +6,21 @@ CI and publishes the wheels (`.github/workflows/`).
 
 ## Unreleased
 
+- **Capture mode.** `RNAtwine --capture <script.toml> <out dir>` (from the bundle,
+  `bin/RNAtwine.app/Contents/MacOS/RNAtwine --capture ...`) takes screen captures of the app's
+  own window as the GPU draws it. The window opens at the script's size in points and pixels per
+  point. Each shot's state is made one change at a time and checked once nothing is computing: a
+  design, saved setup or run file, a relax or a relax pictured under way, the step and page, the
+  view, colors, camera and lamp, a selection and its card, the windows and the unsaved-runs
+  dialog, a structure or map compared with, an editing session and an edit, a loop handle,
+  From-runs blocks, a file opened. The window is then written to `<name>.png`, with
+  `manifest.json` (section, caption, size, the 3D view's rectangle) and `capture.log` (each
+  run's four numbers and each comparison). A state not reached is logged and the run goes on;
+  the user's input is ignored, Esc stops the run, and the preferences are not written.
+  `rnatwine-app/capture/si.toml` and `manual.toml` are the supplementary-figure and user-manual
+  sets, the manual's shots named for the manual site's figure slots. `cargo run --release -p
+  rnatwine-app --example capture_shots -- <script> <out>` drives the same scripts through the
+  CPU harness. docs/app.md, "Capture mode".
 - **Assemblies of relaxed runs (blocks).** A config can build its assembly from saved runs:
   `[[assembly.block]] run = "ring4.rtrun"` (`count = N` uses it N times) and
   `[[assembly.block_join]]` with `a`/`b` = `{ block, copy, site }`. The blocks expand into one
@@ -21,6 +36,13 @@ CI and publishes the wheels (`.github/workflows/`).
   itself), **Place** draws the placed start with its fits, **Relax** relaxes it as one assembly;
   the result is an ordinary run. Load and Save block config.
 - The slide buttons read **Slide +1 bp** and **Slide -1 bp**; hover names the helices.
+- Fixed: the PDB export could arch two duplexes into one curved helix. When both strands end
+  at the same base-pair step and the pairs are numbered to run on (`((((&((((` closing on
+  `))))&))))`), the coarse segment spans both duplexes even when they sit side by side. The
+  exporter fitted one bent helix across them, missing the sites by up to 2 nm. Exporter
+  stacks are now cut at every such step (`place::cut_at_double_nicks`), and the export's
+  stack line lists the cuts. Designs without one export as before, which includes every
+  library design.
 - Fixed: Edit could stop with "kissing loop(s) have no role" after a length edit. An edit can move
   a loop's halves apart in the drawing, and a loop drawn closed (close by the default rule) then
   had no role. The working copy now keeps every loop's role in force when editing began

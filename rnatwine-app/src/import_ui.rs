@@ -235,6 +235,12 @@ impl ImportUi {
         s
     }
 
+    /// Whether an import is running.
+    #[must_use]
+    pub fn busy(&self) -> bool {
+        self.job.is_some()
+    }
+
     fn run(&mut self) {
         self.error = None;
         self.job =

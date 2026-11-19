@@ -262,7 +262,7 @@ pub(super) struct AdjustUi {
     /// A pan moved the view off the pair: stay put until the next click or edit.
     pub(super) centre_paused: bool,
     /// Edits in force (after undos).
-    edits: usize,
+    pub(super) edits: usize,
     /// Before each edit: the shape then (empty when there was none), the edit's map (the
     /// tile's), and the junction state then.
     undo: Vec<(Positions, Vec<i64>, Option<Vec<JunctionPivot>>)>,
@@ -339,7 +339,7 @@ impl AdjustUi {
     }
 
     /// End the session, keeping what was found about pyFuRNAce and the tab's choices.
-    fn end(&mut self) {
+    pub(super) fn end(&mut self) {
         let fresh = Self {
             found: self.found.take(),
             python_field: std::mem::take(&mut self.python_field),
@@ -828,7 +828,7 @@ impl RnatwineApp {
     }
 
     /// Slide the loop or motif at the selected nucleotide one pair along its helix.
-    fn adjust_slide(&mut self, grow_first: bool) {
+    pub(super) fn adjust_slide(&mut self, grow_first: bool) {
         let Some(nt) = self.selection.map(|s| self.adjust_tile_nt(s as usize)) else { return };
         if self.adjust.in_flight {
             return;
@@ -894,7 +894,7 @@ impl RnatwineApp {
         }
     }
 
-    fn adjust_click(&mut self, delta: i64, unpaired: bool) {
+    pub(super) fn adjust_click(&mut self, delta: i64, unpaired: bool) {
         let Some(nt) = self.selection.map(|s| self.adjust_tile_nt(s as usize)) else { return };
         // While an edit is out the click goes by that edit's cell; otherwise by this one's.
         if !self.adjust.in_flight

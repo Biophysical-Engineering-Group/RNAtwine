@@ -337,6 +337,37 @@ fn oriented_axis(cloud: &[Vec3], residues_a: &[Residue]) -> Option<Vec3> {
     }
 }
 
+// ── exporter stacks ─────────────────────────────────────────────────────────
+
+/// A coarse segment cut into the stacks [`crate::export::export`] fits, in segment order:
+/// one cut at every base-pair step where BOTH strands end. The segmenter groups pairs by
+/// number alone, so two duplexes whose numbers merely run on (`((((&((((` closing on
+/// `))))&))))`) come back as one segment even when they sit side by side on parallel
+/// helices; one helix fitted across them is bent to reach both and misses every site. With
+/// neither strand continuing there is no backbone to keep whole, so each side is fitted on
+/// its own. A step with one strand still covalent (a nick) never cuts.
+#[must_use]
+pub fn cut_at_double_nicks(
+    seg: &[(usize, usize)],
+    strands: &rnatwine_core::model::strands::Strands,
+) -> Vec<Vec<(usize, usize)>> {
+    let mut out: Vec<Vec<(usize, usize)>> = Vec::new();
+    let mut cur: Vec<(usize, usize)> = Vec::new();
+    for w in seg.windows(2) {
+        let ((a, b), (c, d)) = (w[0], w[1]);
+        cur.push(w[0]);
+        // `i -> i + 1` on each strand: `a`/`c` on one, `b`/`d` on the other, either order.
+        if !strands.is_covalent_step(a.min(c)) && !strands.is_covalent_step(b.min(d)) {
+            out.push(std::mem::take(&mut cur));
+        }
+    }
+    if let Some(&last) = seg.last() {
+        cur.push(last);
+        out.push(cur);
+    }
+    out
+}
+
 // ── chained stack fit ───────────────────────────────────────────────────────
 
 /// Local SCREW rise and axis for each base-pair step of a stack: entry `k` is the Kabsch fit

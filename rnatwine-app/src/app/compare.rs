@@ -52,9 +52,14 @@ impl RnatwineApp {
                 .add_filter("Structure (PDB, mmCIF)", &["pdb", "cif", "mmcif", "ent"])
                 .add_filter("Density map (MRC, CCP4)", &["mrc", "map", "ccp4", "mrcs"])
         };
-        let Some(p) = dialog.pick_file() else {
-            return;
-        };
+        if let Some(p) = dialog.pick_file() {
+            self.read_reference(p);
+        }
+    }
+
+    /// Read the structure, density map or run file at `p` on a worker thread, as the reference
+    /// to compare with ([`Self::poll_reference`] takes it).
+    pub(super) fn read_reference(&mut self, p: std::path::PathBuf) {
         // A run file whose design files moved takes the open design's sequence by name.
         let files = self.files.clone();
         let (tx, rx) = std::sync::mpsc::channel();

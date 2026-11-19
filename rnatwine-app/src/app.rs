@@ -37,6 +37,7 @@ use rnatwine_run::shown::Shown;
 
 mod adjust;
 mod blocks_card;
+pub mod capture;
 mod compare;
 mod nt_card;
 mod runs;
@@ -436,6 +437,8 @@ pub struct RnatwineApp {
     drawn_under: String,
     /// The settings the drawing is waiting to follow, and since when they have stood.
     redraw_at: Option<(std::time::Instant, String)>,
+    /// The capture script driving the app, when it was started with `--capture`.
+    capture: Option<Box<capture::Runner>>,
 }
 
 /// A thermal spread being computed on a worker thread, for the solve `serial`.
@@ -740,6 +743,7 @@ impl RnatwineApp {
             settings_open: false,
             drawn_under: String::new(),
             redraw_at: None,
+            capture: None,
         }
     }
 
@@ -5071,6 +5075,7 @@ impl eframe::App for RnatwineApp {
         if self.art.is_none() {
             self.art = Some(crate::twine_ui::Art::load(root.ctx()));
         }
+        self.capture_frame(root.ctx());
         self.poll_solve();
         self.poll_runs();
         self.track_gauge();
@@ -5237,6 +5242,13 @@ impl eframe::App for RnatwineApp {
             self.paint_focus(ui, rect);
             self.nt_card(ui, rect);
         });
+    }
+
+    /// Under a capture script the user's input is dropped and the script's pointer put in.
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if let Some(c) = self.capture.as_mut() {
+            c.input(raw);
+        }
     }
 }
 

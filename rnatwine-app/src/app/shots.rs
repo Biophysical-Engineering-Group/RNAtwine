@@ -14,6 +14,7 @@ use anyhow::{ensure, Context, Result};
 use egui::epaint::{ClippedPrimitive, ImageData, ImageDelta, Primitive, Vertex};
 use egui::{Color32, TextureId, ThemePreference};
 
+use super::capture::Summary;
 use super::{InspectPage, RnatwineApp, Step};
 use crate::raster;
 use crate::render::Uniforms;
@@ -155,6 +156,7 @@ impl Shell {
         }
         raw.events.append(&mut self.events);
         self.time += 0.25;
+        eframe::App::raw_input_hook(&mut self.app, &self.ctx, &mut raw);
         let mut frame = eframe::Frame::_new_kittest();
         let app = &mut self.app;
         let out = self.ctx.run_ui(raw, |ui| eframe::App::ui(app, ui, &mut frame));
@@ -173,15 +175,7 @@ impl Shell {
     fn settle(&mut self) -> Vec<ClippedPrimitive> {
         loop {
             self.frame();
-            let a = &self.app;
-            let busy = a.job.is_some()
-                || a.atomistic_job.is_some()
-                || a.drawing.is_some()
-                || a.runs.busy()
-                || a.blocks.busy();
-            let comparing =
-                a.reference_open.is_some() || a.exp_ref.as_ref().is_some_and(|c| c.job.is_some());
-            if !busy && a.flex_job.is_none() && !a.adjust.busy() && !comparing {
+            if !self.app.working() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -366,18 +360,9 @@ pub fn pages(library: &Path, design: &str, out: &Path, size: [f32; 2], ppp: f32)
     s.app.breathing = false;
     // The comparison with a reference, when one is named: drawn over the model, then as colors.
     if let Some(p) = std::env::var_os("RNATWINE_SHOT_REFERENCE").map(std::path::PathBuf::from) {
-        let r = rnatwine_run::experiment::Reference::read(&p)?;
-        let design = s.app.files.as_ref().map(|f| f.name.clone()).unwrap_or_default();
-        s.app.exp_ref = Some(super::RefCompare {
-            label: super::file_label(&p),
-            run: None,
-            design,
-            reference: std::sync::Arc::new(r),
-            enclose: rnatwine_run::experiment::ENCLOSE_DEFAULT,
-            result: None,
-            job: None,
-            overlay: true,
-        });
+        s.app.read_reference(p);
+        s.settle();
+        ensure!(s.app.exp_ref.is_some(), "the reference was not read: {}", s.app.status);
         s.app.inspect = InspectPage::Experiment;
         s.app.view.colour_mode = rnatwine_run::scene::ColourMode::Uniform;
         s.app.draw_state.mark_dirty();
@@ -404,14 +389,10 @@ pub fn pages(library: &Path, design: &str, out: &Path, size: [f32; 2], ppp: f32)
         s.app.representation = super::Representation::Coarse;
         s.app.draw_state.mark_dirty();
         s.shot(&out.join(format!("12_handles_rest_{word}.png")))?;
-        // The loop whose two handles are farthest apart on screen.
+        // The loop whose two handles are farthest apart on screen. A large design with no loop
+        // asking for attention has no handle to point at.
         let spots = s.app.handle_spots.clone();
-        let far = |k: &usize| {
-            let (key, p) = &spots[*k];
-            spots.iter().filter(|x| &x.0 == key).map(|x| x.1.distance(*p)).fold(0.0, f32::max)
-        };
-        // A large design with no loop asking for attention has no handle to point at.
-        if let Some(k) = (0..spots.len()).max_by(|a, b| far(a).total_cmp(&far(b))) {
+        if let Some(k) = s.app.farthest_handle() {
             s.events.push(egui::Event::PointerMoved(spots[k].1));
             s.shot(&out.join(format!("13_handles_hover_{word}.png")))?;
             s.events.push(egui::Event::PointerGone);
@@ -550,8 +531,7 @@ pub fn edit(
     ensure!(s.app.loaded.is_some(), "{design} did not open: {}", s.app.status);
     s.app.step = Step::Edit;
     s.settle();
-    let f = s.app.files.clone().context("no design open")?;
-    s.app.adjust_begin(rnatwine_run::adjust::Engine::Native, None, f);
+    ensure!(s.app.begin_editing(), "no design open");
     s.settle();
     let say = |s: &Shell, what: &str| match &s.app.adjust.cell {
         Some(c) => println!("{what}: nt {}, slide {:?}, no slide {:?}", c.nt, c.slide, c.no_slide),
@@ -585,6 +565,42 @@ pub fn edit(
         s.shot(&out.join(format!("edit_handle_{key}.png")))?;
     }
     Ok(())
+}
+
+/// Every shot of the capture script at `path` through the shell, as the app's capture mode
+/// takes them ([`super::capture`]): each state put on screen and checked, and with `pictures`
+/// pictured by the raster, into `out` with the same manifest and log. `only` keeps the shots
+/// so named (a name given without its theme keeps both themes); empty keeps all.
+///
+/// # Errors
+/// When the script is not valid, `out` cannot be written, or `only` names no shot.
+pub fn script(path: &Path, out: &Path, only: &[String], pictures: bool) -> Result<Summary> {
+    let mut script = super::capture::Script::load(path)?;
+    if !only.is_empty() {
+        let kept = |n: &str| {
+            only.iter().any(|o| {
+                n == o || n.strip_prefix(o.as_str()).is_some_and(|t| t == "-light" || t == "-dark")
+            })
+        };
+        script.shots.retain(|s| kept(&s.name));
+        ensure!(!script.shots.is_empty(), "no shot of {} is named {only:?}", path.display());
+    }
+    let w = script.window;
+    let mut s = Shell::new([w.width, w.height], w.ppp);
+    let r = super::capture::Runner::new(script, out, false)?;
+    s.app.capture = Some(Box::new(if pictures { r } else { r.without_pictures() }));
+    loop {
+        let prims = s.frame();
+        let r = s.app.capture.as_mut().context("the capture runner is gone")?;
+        if let Some(p) = r.take_paint() {
+            let img = s.paint(&prims);
+            crate::offscreen::write_png(&p, &img.rgba, img.width, img.height)?;
+        }
+        if let Some(r) = s.app.capture.as_ref().filter(|r| r.finished()) {
+            return Ok(r.summary());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// Compare with another run of this session: a relax at twice the curl scale against the first

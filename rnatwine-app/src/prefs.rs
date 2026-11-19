@@ -8,6 +8,16 @@
 //! Long-form notes: docs/app.md
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Set for the rest of the process by [`freeze`].
+static FROZEN: AtomicBool = AtomicBool::new(false);
+
+/// Read the preferences as usual but never write them again in this process: a capture run
+/// opens designs without making them the user's last.
+pub fn freeze() {
+    FROZEN.store(true, Ordering::Relaxed);
+}
 
 /// The repository's design library, `library/designs/`, in the nearest folder above `start`
 /// (itself included) that holds it beside `library/figures.csv`; the second file keeps a
@@ -81,9 +91,10 @@ impl Prefs {
     }
 
     /// Write the preferences. Returns whether the write succeeded; a failed
-    /// write (e.g. read-only home directory) is a degradation, not an error.
+    /// write (e.g. read-only home directory) is a degradation, not an error. Nothing is
+    /// written after [`freeze`].
     pub fn save(&self) -> bool {
-        Self::path().is_some_and(|p| self.save_to(&p))
+        !FROZEN.load(Ordering::Relaxed) && Self::path().is_some_and(|p| self.save_to(&p))
     }
 
     /// Write to an explicit path.

@@ -1,0 +1,113 @@
+# Capture script: the supplementary figure of the app at work, on the six-helix bundle with a
+# clasp from the library. Five light panels for print and one dark showcase.
+#
+#   bin/RNAtwine.app/Contents/MacOS/RNAtwine --capture rnatwine-app/capture/si.toml <out dir>
+#
+# The app opens its own window at [window]'s size (points) and scale (pixels per point), puts
+# each [[shot]]'s state on screen, waits until nothing is computing and the drawing has reached
+# the GPU, and writes the window to <out dir>/<name>.png, with manifest.json and capture.log.
+# Keep the window in front until it closes; Esc stops the run. Every key is described in
+# docs/app.md ("Capture mode"). In brief, per shot:
+#   name, section, caption       the file name and the manifest's record
+#   theme | themes               light or dark, or a list giving one shot per theme
+#   design, setup, run, relax    the session: a library design by name (or a .dat), one of its
+#                                saved setups, a run file, a relax before the picture;
+#                                relax_capture_s pictures the relax that many seconds in
+#   step, page                   open/build/inspect/edit/export; build: start, setup, tile,
+#                                copies, lattice, blocks; inspect: run, compare, runs
+#   view, geometry, colour       coarse/twine/tube/atom; relaxed/drawn; the colour menu's modes
+#   camera, lamp                 { preset, yaw, pitch, roll, zoom }, { azimuth, elevation,
+#                                ambient, rim, edge }
+#   select, window, reference,   a nucleotide (or "front"); view_options/camera/about/settings;
+#   overlay, edit, thermal,      a structure or map to compare with; an editing session; the
+#   handle, open, wait_s         thermal motion; hover or pin a loop handle; a file to open
+# A shot naming the same design, setup, run and relax as the one before keeps its session;
+# any other opens afresh. Paths are relative to this file after {name} from [paths] and ~.
+# The run files and references below are outside the repository: edit [paths] to move them.
+
+library = "../../library/designs"
+
+[window]
+width = 1440
+height = 900
+ppp = 2.0
+
+[paths]
+runs = "~/ClaudeScience/RNAmodeling/captures/inputs/runs"
+refs = "~/ClaudeScience/RNAmodeling/RCSB Origami"
+
+[[shot]]
+name = "si_1_open_build"
+section = "Build"
+caption = "The design opened from the library: its drawing in the view and, on the Build page, its saved setups (tile isomers, type-1 and type-2 dimers) above the kinds of build."
+theme = "light"
+design = "6HBC_prog"
+step = "build"
+page = "start"
+colour = "strand"
+camera = { yaw = 20, pitch = -25 }
+
+[[shot]]
+name = "si_2_relaxing"
+section = "Relax"
+caption = "The type-1 dimer setup relaxing: the progress bar with its stage and the time expected, and the structure as the relax moves it."
+theme = "light"
+design = "6HBC_prog"
+setup = "type1_dimer_9SD9"
+relax = true
+relax_capture_s = 20
+step = "build"
+page = "setup"
+colour = "plain"
+camera = { yaw = 20, pitch = -25 }
+
+[[shot]]
+name = "si_3_inspect"
+section = "Inspect"
+caption = "The relaxed tile (young isomer) under Inspect > This run, drawn as twine and colored by flexibility (harmonic RMSF at 310 K), with a nucleotide selected and its card."
+theme = "light"
+run = "{runs}/young_7PTK_other_isomer.rtrun"
+step = "inspect"
+page = "run"
+view = "twine"
+colour = "flexibility"
+select = "front"
+camera = { yaw = 20, pitch = -25 }
+
+[[shot]]
+name = "si_4_compare"
+section = "Compare"
+caption = "The relaxed type-1 dimer against the deposited structure 9SD9 under Inspect > Compare: the structure's chains drawn over the model, which is colored by its distance from them."
+theme = "light"
+run = "{runs}/type1_dimer_9SD9.rtrun"
+reference = "{refs}/9sd9 6HB type-1 dimer.cif"
+overlay = true
+step = "inspect"
+page = "compare"
+colour = "reference"
+camera = { yaw = 20, pitch = -25 }
+
+[[shot]]
+name = "si_5_edit"
+section = "Edit"
+caption = "Edit with the clasp's nucleotide selected: the panel offers the lengths that can change there and the slide of the loop along its helix."
+theme = "light"
+design = "6HBC_prog"
+step = "edit"
+edit = true
+select = 520
+colour = "plain"
+camera = { yaw = 20, pitch = -25 }
+
+[[shot]]
+name = "si_6_dark_showcase"
+section = "Showcase"
+caption = "The relaxed type-1 dimer drawn as laid twine on the dark ground, lit from the upper left."
+theme = "dark"
+run = "{runs}/type1_dimer_9SD9.rtrun"
+step = "inspect"
+page = "run"
+view = "twine"
+colour = "plain"
+camera = { yaw = 35, pitch = -30, zoom = 1.15 }
+lamp = { azimuth = 150, elevation = 30, ambient = 0.18, rim = 0.40 }

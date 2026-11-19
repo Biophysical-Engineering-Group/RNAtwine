@@ -588,6 +588,80 @@ the 3D view alone through the real wgpu pipelines: coarse, twine and full atom, 
 grounds, with and without a selection. On a machine with no GPU adapter it falls back to
 `raster` and reports that it did.
 
+### Capture mode
+
+`RNAtwine --capture <script.toml> <out dir>` (from the bundle,
+`bin/RNAtwine.app/Contents/MacOS/RNAtwine --capture ...`) takes screen captures of the real
+window (`app/capture.rs`). It opens the app's window at the script's size in points and its
+pixels per point (egui is zoomed by the ratio to the screen's own scale, so a shot is laid out
+the same on any screen), and for each shot makes the changes the shot names one at a time,
+each once the app has settled after the last: no relax, drawing, run restore, full-atom build,
+flexibility, comparison, edit, placement or import running, three frames in a row, and on the
+GPU the drawing uploaded and drawn. Half a second after the last change it asks for
+`ViewportCommand::Screenshot` and writes the window as the GPU drew it to `<out>/<name>.png`.
+`manifest.json` records each shot (name, file, section, caption, design, theme, size in points,
+pixels per point, pixels, the 3D view's rectangle in pixels for cropping, seconds, and its
+problems) and `capture.log` what was done, each run's four numbers and each comparison.
+Before the picture each shot's state is checked (the step and page, the design, the run on
+screen, the comparison, the selection and its card, the windows, the drawing, the colors, the
+thermal motion, a side panel wider than its bound); a miss is logged as a problem and the run
+goes on. While it runs the user's input is dropped, Esc stops it, and the preferences are
+read but not written. The window should stay in front: macOS may stop drawing a hidden window.
+
+A shot naming the same `design`, `setup`, `run` and `relax` as the one before keeps its
+session (a relax is not repeated); any other closes everything, puts the parameters back to
+the adopted set and opens what the shot names, so each picture depends on its own keys only.
+A relax pictured under way, or an editing session, is ended by the next shot.
+
+The script is TOML (`app/capture/script.rs`), read strictly: an unknown key is an error.
+`[window]` has `width`, `height` (points, at least 900 x 600) and `ppp`; `library` is the
+design library the shots' design names are found in (the repository's when absent); `[paths]`
+names folders that paths use as `{name}`. Paths are relative to the script, after `{name}`
+and a leading `~`. Each `[[shot]]` takes:
+
+| Key | Value |
+|---|---|
+| `name` | the file name without `.png`; letters, digits, `-`, `_`, `.`; unique |
+| `section`, `caption` | copied to the manifest |
+| `theme` | `light` or `dark` (default `dark`, as the app starts) |
+| `themes` | a list of themes: one shot each, named `<name>-<theme>` |
+| `design` | a library design by name, or the path of a `.dat` |
+| `setup` | one of the design's saved setups, by name |
+| `run` | a run file (`.rtrun`) to open |
+| `relax` | relax as set up before the picture |
+| `relax_capture_s` | picture the relax this many seconds in, then stop it |
+| `press_relax` | press Relax once, as set up, without waiting: a refusal is the picture |
+| `step` | `open`, `build`, `inspect`, `edit` or `export` (required) |
+| `page` | Build: `start`, `setup`, `tile`, `copies`, `lattice`, `blocks`; Inspect: `run`, `compare`, `runs` |
+| `view` | `coarse`, `twine` (rope), `tube` (plain tubes) or `atom` |
+| `geometry` | `relaxed` (default) or `drawn`, the Drawn / Relaxed switch |
+| `drawn_model` | the drawing as a pale overlay on the relaxed model (View options) |
+| `atoms` | build the full-atom structure whatever the view, for the card's conformation |
+| `colour` | `plain`, `displacement` (default), `flexibility`, `strand`, `reference`, `strain`, `bend`, `kl_role` |
+| `camera` | `{ preset, yaw, pitch, roll, zoom }`: `front`, `long`, `second` or `quarter`, then degrees and a factor (above 1 closer) from the framing of the whole model |
+| `lamp` | `{ azimuth, elevation, ambient, rim, edge }`, as the Camera window sets them, for the shot's ground |
+| `select` | a nucleotide index, or `"front"`: a paired one near the view's middle |
+| `window` | `view_options`, `camera`, `about`, `settings`, or `quit` (the unsaved-runs dialog) |
+| `reference` | a structure, density map or run file to compare with |
+| `overlay` | draw the reference over the model (default on, off for a run) |
+| `edit` | start an editing session (step `edit`) |
+| `apply` | an edit at the selection: `slide+`, `slide-`, `+1bp`, `-1bp`, `+1nt`, `-1nt` |
+| `compare_runs` | Inspect > Runs: compare the run on screen to the session's other run |
+| `blocks` | Build > From runs: the run on screen as a block, this many times |
+| `scroll` | points to scroll the side panel down (past its end stops at its end) |
+| `thermal` | the thermal motion on |
+| `handle` | `hover` or `pin`: the loop whose two handles stand farthest apart |
+| `open` | a file opened as Open opens it: a structure opens the import dialog |
+| `wait_s` | seconds to wait once settled, before the picture |
+| `timeout_s` | seconds the state may take to settle before the shot gives up (900) |
+
+`rnatwine-app/capture/si.toml` (the supplementary figure) and `manual.toml` (the user
+manual's figures, light and dark, each shot named for the manual site's figure slot with its
+caption) are the scripts in use.
+`cargo run --release -p rnatwine-app --example capture_shots -- <script> <out> [--only a,b]
+[--no-pictures]` drives the same runner through the CPU harness: every state is reached and
+checked as in the app, and the pictures are the raster's, which say nothing about the GPU's.
+
 ### The Build step
 
 **Start screen.** For a freshly loaded design the tab first asks what is being built, one

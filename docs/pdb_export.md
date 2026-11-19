@@ -115,6 +115,21 @@ Each stack is split on equal turning and its pieces are fitted as one chained bo
 pieces independently tears the backbone at a piece boundary unless two independent fits happen
 to agree.
 
+### Where both strands end
+
+The coarse segments come from the base pairs' numbers alone, so two duplexes numbered to run
+on (`((((&((((` closing on `))))&))))`) arrive as one segment even when they sit side by side
+on parallel helices, as they do in some multi-strand crossover designs. One helix fitted
+across them has to bend to reach both, comes out as an arch, and misses every site: on a
+synthetic pair of four-pair duplexes 3 nm apart it reads 12.9 A C1' rms, bent 62 deg, worst
+site 23.5 A off. The coarse model is not hurt by this, because its rests come from the drawing.
+
+`place::cut_at_double_nicks` cuts each segment at every step where BOTH strands end, and each
+side is fitted as its own stack. With no backbone crossing the step there is nothing a
+single fit would keep whole. A step where only one strand ends (a nick) never cuts. The
+report lists the cuts (`ExportReport::stack_cuts`), and the export's stack line names them.
+A design with no such step exports exactly as before.
+
 ### Splitting on equal turning
 
 `place::stack_pieces` gives every base pair a load
