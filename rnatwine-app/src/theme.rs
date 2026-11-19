@@ -34,9 +34,16 @@ pub struct Palette {
     /// Alerts, in rust: as a fill (white text on it) and as text on the three grounds.
     pub alert_fill: Color32,
     pub alert_text: Color32,
-    /// The model is drawn at this share of its linear brightness: its colours are chosen
-    /// against the dark ground and would wash out on paper.
-    pub model_gain: f32,
+    /// How the model is lit on this ground: on paper the side turned from the light is
+    /// brighter and the outline is darkened rather than lit ([`crate::render::Lighting`]).
+    pub model_light: crate::render::Lighting,
+    /// How far the model's palest colors are deepened on this ground
+    /// ([`crate::build_draw::deepened`]): they are chosen against the dark ground, and pale
+    /// grays and straw would wash out on paper. Saturated colors are left alone.
+    pub model_deepen: f32,
+    /// The selection's ring over the view, and the partner's.
+    pub select_ring: Color32,
+    pub partner_ring: Color32,
 }
 
 const fn rgb(hex: u32) -> Color32 {
@@ -59,7 +66,10 @@ pub const DARK: Palette = Palette {
     gold_text: rgb(0xe6_b6_42),
     alert_fill: rgb(0x9c_4a_2a),
     alert_text: rgb(0xe8_8a_66),
-    model_gain: 1.0,
+    model_light: crate::render::Lighting::DARK_GROUND,
+    model_deepen: 0.0,
+    select_ring: rgb(0xff_d0_2e),
+    partner_ring: rgb(0x33_cc_ff),
 };
 
 pub const LIGHT: Palette = Palette {
@@ -78,7 +88,10 @@ pub const LIGHT: Palette = Palette {
     gold_text: rgb(0x7e_5d_07),
     alert_fill: rgb(0x9c_4a_2a),
     alert_text: rgb(0x8c_3b_1e),
-    model_gain: 0.6,
+    model_light: crate::render::Lighting::LIGHT_GROUND,
+    model_deepen: 0.32,
+    select_ring: rgb(0xd9_8e_00),
+    partner_ring: rgb(0x00_86_c8),
 };
 
 /// The palette of a mode.
@@ -287,6 +300,75 @@ pub fn segmented<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> 
             ui.horizontal(add).inner
         })
         .inner
+}
+
+/// `u` lit for the ground of `p`.
+#[must_use]
+pub fn lit(u: crate::render::Uniforms, p: &Palette) -> crate::render::Uniforms {
+    u.lit(p.model_light)
+}
+
+/// The view's lighting as the Camera window sets it ([`crate::lamp`]): where the light comes
+/// from, and each ground's shadow fill, rim and outline, starting from the grounds' own
+/// ([`Palette::model_light`]). Held for the session only.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ViewLight {
+    /// Round the view axis from the right, degrees: 90 lights from above.
+    pub azimuth_deg: f32,
+    /// Out of the picture plane toward the viewer, degrees: 90 lights head-on.
+    pub elevation_deg: f32,
+    pub dark: crate::render::Lighting,
+    pub light: crate::render::Lighting,
+}
+
+impl Default for ViewLight {
+    fn default() -> Self {
+        let [x, y, z] = crate::render::LIGHT_DIR;
+        let n = (x * x + y * y + z * z).sqrt();
+        Self {
+            azimuth_deg: y.atan2(x).to_degrees(),
+            elevation_deg: (z / n).asin().to_degrees(),
+            dark: DARK.model_light,
+            light: LIGHT.model_light,
+        }
+    }
+}
+
+impl ViewLight {
+    /// The view-space direction toward the light, unit length.
+    #[must_use]
+    pub fn dir(&self) -> [f32; 3] {
+        let (a, e) = (self.azimuth_deg.to_radians(), self.elevation_deg.to_radians());
+        [e.cos() * a.cos(), e.cos() * a.sin(), e.sin()]
+    }
+
+    /// The terms of the ground in use.
+    pub fn terms_mut(&mut self, dark: bool) -> &mut crate::render::Lighting {
+        if dark {
+            &mut self.dark
+        } else {
+            &mut self.light
+        }
+    }
+
+    /// `u` lit this way on the dark ground or the light one.
+    #[must_use]
+    pub fn apply(&self, u: crate::render::Uniforms, dark: bool) -> crate::render::Uniforms {
+        let mut u = u.lit(if dark { self.dark } else { self.light });
+        let d = self.dir();
+        u.light_dir = [d[0], d[1], d[2], 0.0];
+        u
+    }
+}
+
+/// The model's colors for the ground of `p`: what `opts` draws on it. True when they changed.
+pub fn model_on_ground(opts: &mut crate::build_draw::ViewOptions, p: &Palette) -> bool {
+    let g = egui::Rgba::from(p.window).to_array();
+    let ground = [g[0], g[1], g[2]];
+    let changed = opts.deepen != p.model_deepen || opts.ground != ground;
+    opts.deepen = p.model_deepen;
+    opts.ground = ground;
+    changed
 }
 
 /// Install both modes' styles. The light / dark switch then moves between them.

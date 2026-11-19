@@ -58,6 +58,14 @@ enum Req {
         reference: Reference,
         assembly: Assembly,
     },
+    /// The kissing loop at `nt` one pair along its helix ([`adj::Editor::slide`]).
+    Slide {
+        nt: usize,
+        grow_here: bool,
+        flags: Flags,
+        reference: Reference,
+        assembly: Assembly,
+    },
     Save {
         dir: PathBuf,
         name: String,
@@ -84,7 +92,7 @@ struct Started {
 
 enum Rep {
     Started(Result<Box<Started>, String>),
-    Described(usize, Result<Cell, String>),
+    Described(usize, Result<Box<Cell>, String>),
     Edited(Result<Box<(Edited, Drawn)>, String>),
     Undone(Result<Box<(usize, usize, Drawn)>, String>),
     /// The folder, its nucleotides, and a note on its `.json` (native saves).
@@ -175,7 +183,9 @@ impl Session {
             // Ends when the session is dropped, and the worker process with it.
             for req in requests {
                 let rep = match req {
-                    Req::Describe(nt) => Rep::Described(nt, w.describe(nt).map_err(|e| msg(&e))),
+                    Req::Describe(nt) => {
+                        Rep::Described(nt, w.describe(nt).map(Box::new).map_err(|e| msg(&e)))
+                    }
                     Req::Edit { nt, delta, bases, unpaired, flags, reference, assembly } => {
                         Rep::Edited(
                             w.edit_as(nt, delta, bases.as_deref(), unpaired)
@@ -185,6 +195,11 @@ impl Session {
                                         .map(|d| Box::new((e, d)))
                                 }),
                         )
+                    }
+                    Req::Slide { nt, grow_here, flags, reference, assembly } => {
+                        Rep::Edited(w.slide(nt, grow_here).map_err(|e| msg(&e)).and_then(|e| {
+                            draw(&files, &flags, &reference, &assembly).map(|d| Box::new((e, d)))
+                        }))
                     }
                     Req::Undo { flags, reference, assembly } => {
                         Rep::Undone(w.undo().map_err(|e| msg(&e)).and_then(|(n, depth)| {
@@ -384,7 +399,7 @@ impl RnatwineApp {
                     self.adjust.describing = false;
                     self.adjust.described = Some(nt);
                     match r {
-                        Ok(c) => self.adjust.cell = Some(c),
+                        Ok(c) => self.adjust.cell = Some(*c),
                         Err(e) => {
                             self.adjust.cell = None;
                             self.adjust.error = Some(e);
@@ -771,6 +786,34 @@ impl RnatwineApp {
         }
     }
 
+    /// Slide the kissing loop at the selected nucleotide one pair along its helix.
+    fn adjust_slide(&mut self, grow_here: bool) {
+        let Some(nt) = self.selection.map(|s| self.adjust_tile_nt(s as usize)) else { return };
+        if self.adjust.in_flight {
+            return;
+        }
+        let assembly = match self.adjust_assembly() {
+            Ok(a) => a,
+            Err(e) => {
+                self.adjust.error = Some(format!("not editing: {e}"));
+                return;
+            }
+        };
+        let Some(s) = &self.adjust.session else { return };
+        let req = Req::Slide {
+            nt,
+            grow_here,
+            flags: self.flags.clone(),
+            reference: self.reference.clone(),
+            assembly,
+        };
+        if s.tx.send(req).is_ok() {
+            self.adjust.in_flight = true;
+            self.adjust.saved = None;
+            self.adjust.saved_dir = None;
+        }
+    }
+
     /// A +1 or -1 on the selected nucleotide, if it can change there.
     /// The tile's nucleotide a view index is.
     fn adjust_tile_nt(&self, i: usize) -> usize {
@@ -839,6 +882,38 @@ impl RnatwineApp {
             return Some("wait for the running relax, or cancel it".into());
         }
         None
+    }
+
+    /// A kissing loop's slide: its stem and its partner's, and a pair moved from one to the
+    /// other either way, up to the bound by each crossover.
+    fn slide_controls(&mut self, ui: &mut egui::Ui, here: usize, there: usize) {
+        use rnatwine_core::io::design_edit::SLIDE_MIN_STEM_PAIRS as MIN;
+        ui.label(format!(
+            "Kissing loop: this loop's stem {here} bp, its partner's {there} bp. Sliding moves a \
+             pair from one stem to the other, so the loop moves 1 bp along the helix."
+        ));
+        let idle = !self.adjust.in_flight;
+        let bound = format!("The loop stays at least {MIN} pairs from the crossover.");
+        let mut grow = None;
+        ui.horizontal(|ui| {
+            let more = ui
+                .add_enabled(idle && there > MIN, egui::Button::new("Slide: +1 bp here"))
+                .on_hover_text("This loop's stem gains a pair, its partner's loses one.")
+                .on_disabled_hover_text(&bound);
+            if more.clicked() {
+                grow = Some(true);
+            }
+            let less = ui
+                .add_enabled(idle && here > MIN, egui::Button::new("Slide: -1 bp here"))
+                .on_hover_text("This loop's stem loses a pair, its partner's gains one.")
+                .on_disabled_hover_text(&bound);
+            if less.clicked() {
+                grow = Some(false);
+            }
+        });
+        if let Some(g) = grow {
+            self.adjust_slide(g);
+        }
     }
 
     /// The Adjust tab.
@@ -925,6 +1000,7 @@ impl RnatwineApp {
                 format!("nt {i}")
             }
         };
+        let mut slide = None;
         match (self.selection, &cell) {
             (None, _) => {
                 ui.label("Click a nucleotide in the view.");
@@ -947,10 +1023,15 @@ impl RnatwineApp {
                         end(&h.to)
                     ));
                 }
-                if !c.editable() {
+                if let Some([here, there]) = c.slide {
+                    slide = Some((here, there));
+                } else if !c.editable() {
                     ui.colored_label(crate::theme::warn(ui), format!("not editable: {}", c.why));
                 }
             }
+        }
+        if let Some((here, there)) = slide {
+            self.slide_controls(ui, here, there);
         }
         let editable = cell.as_ref().is_some_and(Cell::editable)
             || (self.adjust.in_flight && self.selection.is_some());

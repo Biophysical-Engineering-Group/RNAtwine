@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use anyhow::{Context, Result};
 use rnatwine_core::model::RelaxationCase;
 use rnatwine_pdb::export::{ExportOptions, SequenceSource};
+use rnatwine_pdb::pdbread::normalize_name;
 use rnatwine_pdb::residues::{self, Residue};
 
 use crate::atomistic::{Atom, AtomSource, AtomicStructure, Element};
@@ -174,13 +175,18 @@ pub fn assemble(
             ];
             #[allow(clippy::cast_possible_truncation)]
             let residue = i as u32;
-            index.insert(residues::prime(name), u32::try_from(atoms.len()).unwrap_or(u32::MAX));
+            // By the modern name: the placement templates write `OP1`/`OP2` where the table
+            // and the monomer library say `O1P`/`O2P`, and a lookup by the name as written
+            // left both phosphate oxygens of every residue unbonded.
+            index.insert(normalize_name(name), u32::try_from(atoms.len()).unwrap_or(u32::MAX));
             atoms.push(Atom { pos, element: element_of(name), residue });
         }
 
         let base = seq.get(i).copied().unwrap_or('G');
         for (a, b) in BondTable::for_base(base) {
-            if let (Some(&x), Some(&y)) = (index.get(a), index.get(b)) {
+            if let (Some(&x), Some(&y)) =
+                (index.get(&normalize_name(a)), index.get(&normalize_name(b)))
+            {
                 bonds.push((x, y));
             }
         }

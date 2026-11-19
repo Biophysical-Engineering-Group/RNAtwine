@@ -35,15 +35,16 @@ const PROGRESS_EVERY_S: f64 = 30.0;
     // this first.
     version,
     name = "rnatwine",
-    about = "Elastic relaxation of RNA origami designs (Rust port of RNAtwine 0.44.0)",
+    about = "Elastic relaxation of RNA origami designs",
     long_about = "Headless driver for the adopted path: one deterministic relax from \
                   the built geometry. Reads the same TOML config as the GUI."
 )]
 struct Cli {
-    /// Most threads the run uses at once: a solve's own thread with its term workers, the
-    /// conformers a junction-state search solves side by side, and the PDB export's workers.
-    /// Results are the same for any count; only the wall time changes. Default:
-    /// `RNATWINE_THREADS`, else no cap (a solve takes at most half the cores).
+    /// Threads the run draws on at once: a solve's own thread with its term workers, the
+    /// conformers a junction-state search and the starts a chain relaxes side by side, and the
+    /// PDB export's workers. Above half the cores, those searches run more at once. Results
+    /// are the same for any count; only the wall time changes. Default: `RNATWINE_THREADS`,
+    /// else half the cores.
     #[arg(long, global = true, value_name = "N")]
     threads: Option<usize>,
     /// Seeds a chain's or ring's short chain is relaxed from before its bent-copy starts: 4, 10
@@ -391,6 +392,27 @@ enum Command {
         /// Write one row per term as TSV here.
         #[arg(long)]
         tsv: Option<PathBuf>,
+    },
+    /// A model against a structure (PDB / mmCIF), a cryo-EM density map (MRC) or another run
+    /// (`.rtrun`): the C1' RMSD of sequence-matched chains after superposition, else a rigid
+    /// fit by shape (ICP); a run of the same design, the RMSD of its nucleotide sites matched
+    /// nucleotide for nucleotide.
+    Compare {
+        /// Any file of the design.
+        design: PathBuf,
+        /// The model: a run file (`.rtrun`) or a `.dat` in the design's order.
+        #[arg(long)]
+        coords: PathBuf,
+        /// The reference: `.pdb`, `.cif`, `.mrc` / `.map` / `.ccp4`, or a run file (`.rtrun`).
+        #[arg(long)]
+        reference: PathBuf,
+        /// A map's contour encloses this many times the model's molecular volume
+        /// (0.30 nm^3 a nucleotide).
+        #[arg(long, default_value_t = rnatwine_run::experiment::ENCLOSE_DEFAULT)]
+        enclose: f64,
+        /// Each nucleotide's distance, A, as CSV here (empty where not compared).
+        #[arg(long)]
+        csv: Option<PathBuf>,
     },
     /// Write another import's coordinates in this design's order: each nucleotide found by
     /// its chain, residue number and residue name in both imports' origin maps.
@@ -997,6 +1019,9 @@ fn main() -> Result<()> {
             (h, rel_tol),
             tsv.as_deref(),
         ),
+        Command::Compare { design, coords, reference, enclose, csv } => {
+            compare_cmd(&design, &coords, &reference, enclose, csv.as_deref())
+        }
         Command::MapCoords { design, from, chains, out } => {
             map_coords_cmd(&design, &from, &chains, &out)
         }
@@ -1855,6 +1880,7 @@ fn relax(
         println!("layout repair     {n}");
     }
     print_terms(&solved);
+    print_kl_close(&solved);
     print_phase_schedule(&solved);
     print_start_at_minimum(&solved);
     if let Some(f) = &solved.first_stage {
@@ -2250,6 +2276,45 @@ fn grad_check_cmd(
         std::fs::write(path, format!("{head}\n{}\n", rows.join("\n")))
             .with_context(|| format!("writing {}", path.display()))?;
         println!("written           {}", path.display());
+    }
+    Ok(())
+}
+
+fn compare_cmd(
+    design: &Path,
+    coords: &Path,
+    reference: &Path,
+    enclose: f64,
+    csv: Option<&Path>,
+) -> Result<()> {
+    use rnatwine_run::experiment;
+    let files = DesignFiles::discover(design)?;
+    let pos = session::read_coords_nm(coords)?;
+    let n = pos.len();
+    let seq = experiment::design_sequence(&files, n);
+    let strands = experiment::design_strands(&files, n);
+    let t0 = std::time::Instant::now();
+    let r = experiment::Reference::read(reference)?.for_design(&files);
+    let model = experiment::Model { pos: &pos, seq: &seq, strands: &strands };
+    let c = experiment::compare(&r, &model, enclose)?;
+    println!("design            {}  ({n} nt, {} strand(s))", files.name, strands.len());
+    println!("model             {}", coords.display());
+    println!("reference         {}: {}", reference.display(), r.describe());
+    for l in c.lines() {
+        println!("  {l}");
+    }
+    println!("compared in       {:.1} s", t0.elapsed().as_secs_f64());
+    if let Some(p) = csv {
+        let mut out = String::from("nt,distance_ang\n");
+        for (i, d) in c.per_nt_ang.iter().enumerate() {
+            if d.is_finite() {
+                out.push_str(&format!("{i},{d:.3}\n"));
+            } else {
+                out.push_str(&format!("{i},\n"));
+            }
+        }
+        std::fs::write(p, out).with_context(|| format!("writing {}", p.display()))?;
+        println!("written           {}", p.display());
     }
     Ok(())
 }
@@ -3175,6 +3240,13 @@ fn print_start_at_minimum(solved: &session::Solved) {
 }
 
 /// The loops the run's first solve held to rungs, and the final solve that carried them whole.
+fn print_kl_close(solved: &session::Solved) {
+    let Some(k) = &solved.kl_close else { return };
+    for (i, line) in k.lines().iter().enumerate() {
+        println!("{}{line}", if i == 0 { "kl close order    " } else { "                  " });
+    }
+}
+
 fn print_phase_schedule(solved: &session::Solved) {
     if solved.phase_scheduled.is_empty() {
         return;

@@ -256,12 +256,14 @@ pub enum ColourMode {
     KlRole,
     /// Flat.
     Uniform,
+    /// Distance from a reference structure or map ([`Scene::set_reference`]).
+    Reference,
 }
 
 impl ColourMode {
     /// All modes, in menu order.
     #[must_use]
-    pub fn all() -> [Self; 7] {
+    pub fn all() -> [Self; 8] {
         [
             Self::Strain,
             Self::BendChange,
@@ -270,6 +272,7 @@ impl ColourMode {
             Self::FiveToThree,
             Self::KlRole,
             Self::Uniform,
+            Self::Reference,
         ]
     }
 
@@ -283,9 +286,13 @@ impl ColourMode {
             Self::FiveToThree => "5' to 3'",
             Self::KlRole => "KL role",
             Self::Uniform => "plain",
+            Self::Reference => "vs reference",
         }
     }
 }
+
+/// The least low end of the flexibility ramp, nm ([`Scene::rmsf_range`]).
+pub const RMSF_FLOOR_NM: f32 = 1e-3;
 
 /// Window half-width for the curvature map, nucleotides; below 3 the map reads as blank.
 pub const BEND_W: usize = 3;
@@ -337,8 +344,21 @@ pub struct Scene {
     /// Harmonic RMSF at 310 K per nucleotide, nm ([`Scene::set_flexibility`]); empty until it
     /// has been computed for the geometry on screen.
     pub rmsf_nm: Vec<f32>,
-    /// Nucleotides the RMSF does not determine: drawn neutral, not ramp-cold.
+    /// Nucleotides the RMSF does not determine: those carrying a mode too soft to measure, the
+    /// loosest of all, drawn at the top of the ramp.
     pub rmsf_undetermined: Vec<bool>,
+    /// The RMSF the flexibility ramp spans, nm: the 2nd and 98th percentiles of the
+    /// determined nucleotides' ([`Scene::set_flexibility`]).
+    pub rmsf_range: (f32, f32),
+    /// Each nucleotide's distance from the reference compared with, A (NaN where not
+    /// compared); empty without one ([`Scene::set_reference`]).
+    pub reference_ang: Vec<f32>,
+    /// The distance the reference colors reach the top of their ramp at, A.
+    pub reference_cap_ang: f32,
+    /// An assembly's copies: each copy's first nucleotide, ascending; empty for a lone tile.
+    pub copy_starts: Vec<usize>,
+    /// The pairs of copies joined to each other.
+    pub copy_joins: Vec<(usize, usize)>,
     /// Hard clashes from the report, indices and distances.
     pub clashes: Vec<Clash>,
     /// The canonical frame the coarse coordinates were mapped into, so other points (e.g. PDB
@@ -416,18 +436,15 @@ impl Scene {
             .iter()
             .fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), &x| (a.min(x), b.max(x)));
         if self.displacement_nm.is_empty() {
-            return "Displacement from the drawing: no coordinates.".to_string();
+            return "Displacement: no coordinates.".to_string();
         }
         let mean = self.displacement_nm.iter().sum::<f32>() / self.displacement_nm.len() as f32;
         if self.displacement_spread <= colour::FLAT_SPREAD_EPS {
-            return format!(
-                "Displacement from the drawing: the same for every nucleotide \
-                 ({lo:.4}-{hi:.4} nm), so one color."
-            );
+            return format!("Displacement from the drawn model: uniform ({lo:.4}-{hi:.4} nm).");
         }
         format!(
-            "Displacement of each nucleotide from the drawing, {lo:.3}-{hi:.3} nm (mean \
-             {mean:.3} nm), colored by rank."
+            "Displacement from the drawn model: {lo:.3}-{hi:.3} nm, mean {mean:.3} nm. \
+             Color by percentile rank."
         )
     }
 
@@ -481,10 +498,15 @@ impl Scene {
                         colour::diverging(0.0)
                     }
                 }
-                ColourMode::Flexibility => match self.rmsf_nm.get(i) {
-                    Some(&r) if !self.rmsf_undetermined[i] => colour::flexibility(r),
-                    _ => neutral,
-                },
+                ColourMode::Flexibility => {
+                    let (lo, hi) = self.rmsf_range;
+                    match self.rmsf_nm.get(i) {
+                        // Too loose to measure: the loosest, at the top of the ramp.
+                        Some(_) if self.rmsf_undetermined[i] => colour::flexibility(hi, lo, hi),
+                        Some(&r) => colour::flexibility(r, lo, hi),
+                        None => neutral,
+                    }
+                }
                 ColourMode::FiveToThree => colour::strand_ramp(self.strand_frac[i]),
                 ColourMode::KlRole => match self.kl_of[i].map(|k| &self.kl_units[k as usize]) {
                     None => neutral,
@@ -493,6 +515,10 @@ impl Scene {
                     Some(_) => colour::srgb_hex(palette::AMBER),
                 },
                 ColourMode::Uniform => colour::srgb_hex(palette::STRAND),
+                ColourMode::Reference => match self.reference_ang.get(i) {
+                    Some(&d) if d.is_finite() => colour::thermal_capped(d, self.reference_cap_ang),
+                    _ => neutral,
+                },
             })
             .collect()
     }
@@ -739,6 +765,13 @@ pub fn build_scene(
     let (displacement_rank, displacement_spread) = colour::percentile_ranks(&displacement_nm);
 
     let bounds = Bounds::of(&pos);
+    let (copy_starts, copy_joins) = match case.assembly.as_ref() {
+        Some(p) if p.copies > 1 && p.layout.range(p.copies - 1).end == n => (
+            (0..p.copies).map(|k| p.layout.range(k).start).collect(),
+            p.joins.iter().map(|j| (j.a.copy, j.b.copy)).collect(),
+        ),
+        _ => (Vec::new(), Vec::new()),
+    };
 
     Scene {
         name: name.to_string(),
@@ -762,6 +795,11 @@ pub fn build_scene(
         strand_frac: strand_fractions(&case.strands, n),
         rmsf_nm: Vec::new(),
         rmsf_undetermined: Vec::new(),
+        rmsf_range: (0.0, 0.0),
+        reference_ang: Vec::new(),
+        reference_cap_ang: 1.0,
+        copy_starts,
+        copy_joins,
         clashes: report.clash_pairs.clone(),
         frame: frame.clone(),
         report_summary: ReportSummary {
@@ -930,10 +968,26 @@ impl Scene {
             Some(sp) => {
                 self.rmsf_nm = sp.rmsf_nm.iter().map(|&r| r as f32).collect();
                 self.rmsf_undetermined = sp.undetermined.clone();
+                let mut seen: Vec<f32> = self
+                    .rmsf_nm
+                    .iter()
+                    .zip(&self.rmsf_undetermined)
+                    .filter(|(r, u)| !**u && r.is_finite())
+                    .map(|(r, _)| *r)
+                    .collect();
+                seen.sort_by(f32::total_cmp);
+                let at = |p: f32| seen[((seen.len() - 1) as f32 * p).round() as usize];
+                // A floor under the low end keeps the log scale's range open.
+                self.rmsf_range = if seen.is_empty() {
+                    (0.0, 0.0)
+                } else {
+                    (at(0.02).max(RMSF_FLOOR_NM), at(0.98).max(RMSF_FLOOR_NM))
+                };
             }
             None => {
                 self.rmsf_nm.clear();
                 self.rmsf_undetermined.clear();
+                self.rmsf_range = (0.0, 0.0);
             }
         }
     }
@@ -944,16 +998,31 @@ impl Scene {
         if self.rmsf_nm.is_empty() {
             return "Flexibility is computed for the relaxed structure.".to_string();
         }
+        let (lo, hi) = self.rmsf_range;
         let n_un = self.rmsf_undetermined.iter().filter(|&&u| u).count();
-        let gray = match n_un {
+        let loose = match n_un {
             0 => String::new(),
-            n => format!(" {n} nucleotide(s) not determined, drawn gray."),
+            n => format!(" {n} undetermined (red)."),
         };
         format!(
-            "How far each nucleotide moves in thermal motion about the relaxed structure at \
-             310 K (harmonic RMSF): teal is held in place, red moves {:.1} nm or more.{gray}",
-            colour::FLEX_CAP_NM
+            "Harmonic RMSF at 310 K, log scale: teal \u{2264} {lo:.2} nm, red \u{2265} \
+             {hi:.2} nm.{loose}"
         )
+    }
+
+    /// Carry each nucleotide's distance from a reference, A, and the distance the colors top
+    /// out at; `None` clears it. Ignored unless there is one distance per nucleotide.
+    pub fn set_reference(&mut self, per_nt: Option<(&[f32], f32)>) {
+        match per_nt.filter(|(d, _)| d.len() == self.n_nt) {
+            Some((d, cap)) => {
+                self.reference_ang = d.to_vec();
+                self.reference_cap_ang = cap.max(f32::MIN_POSITIVE);
+            }
+            None => {
+                self.reference_ang.clear();
+                self.reference_cap_ang = 1.0;
+            }
+        }
     }
 
     pub fn swap_geometry(&mut self) {

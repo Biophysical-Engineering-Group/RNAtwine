@@ -92,13 +92,27 @@ fn the_strand_ramp_lightens_all_the_way_from_the_five_prime_end() {
 }
 
 #[test]
-fn the_flexibility_ramp_is_linear_to_its_cap_and_flat_beyond_it() {
+fn the_flexibility_ramp_spans_its_range_on_a_log_scale_and_is_flat_beyond_it() {
     let near = |a: Rgb, b: Rgb| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-5);
-    assert!(near(flexibility(0.0), srgb_hex(0x1f_6f_8b)));
-    assert!(near(flexibility(FLEX_CAP_NM), srgb_hex(0xe0_1b_00)));
-    assert_eq!(flexibility(3.0 * FLEX_CAP_NM), flexibility(FLEX_CAP_NM));
-    // No gamma: a third of the cap is the second stop itself.
-    assert!(near(flexibility(FLEX_CAP_NM / 3.0), srgb_hex(0xd6_c9_8f)));
+    let (lo, hi) = (0.4, 3.2);
+    assert!(near(flexibility(lo, lo, hi), srgb_hex(0x1f_6f_8b)));
+    assert!(near(flexibility(hi, lo, hi), srgb_hex(0xe0_1b_00)));
+    assert_eq!(flexibility(0.1, lo, hi), flexibility(lo, lo, hi));
+    assert_eq!(flexibility(30.0, lo, hi), flexibility(hi, lo, hi));
+    // Log: twice the low end is a third of the way up, the second stop itself.
+    assert!(near(flexibility(0.8, lo, hi), srgb_hex(0xd6_c9_8f)));
+    // No range: everything at the low end.
+    assert_eq!(flexibility(2.0, 1.0, 1.0), flexibility(0.0, 1.0, 1.0));
+}
+
+#[test]
+fn the_coarse_plains_are_distinct_and_cycle_over_copies_as_the_twines_do() {
+    let all: std::collections::HashSet<u32> = PLAINS.iter().map(|t| t.1).collect();
+    assert_eq!(all.len(), PLAINS.len());
+    assert_eq!(PLAINS[0].1, palette::STRAND);
+    let ring: Vec<(usize, usize)> = (0..5).map(|k| (k, (k + 1) % 5)).collect();
+    assert_eq!(cycle_of_copies(0, 5, &ring, 3), twine_of_copies(0, 5, &ring));
+    assert_eq!(cycle_of_copies(1, 4, &[(0, 1), (1, 2), (2, 3)], 2), [1, 0, 1, 0]);
 }
 
 #[test]

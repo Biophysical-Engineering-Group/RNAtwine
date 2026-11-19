@@ -1,10 +1,8 @@
 //! The twine elements of the interface: the logo, whose helix turns while anything is
 //! computed, and the progress bar, a twine duplex that turns and grows. Both are pictures
-//! of the model's own duplex in the twine style: the logo a ring of five turns, the bar one
-//! turn that repeats. Turning a straight helix about its axis moves its picture along the
-//! axis, so the bar is one picture that slides. The ring stays where it is while its two
-//! strands roll about the duplex axis, under fixed light, so it is a set of frames over
-//! one turn of the helix.
+//! of the model's own duplex in the twine style, frames over one turn of the helix under
+//! fixed light: the logo a ring of five turns whose strands roll about the duplex axis, the
+//! bar the duplex straightened out and turning about its axis ([`crate::twine_art`]).
 //!
 //! Long-form notes: docs/app.md
 
@@ -17,6 +15,9 @@ const TILE_PNG: &[u8] = include_bytes!("../assets/twine_tile.png");
 const RING_PNG: &[u8] = include_bytes!("../assets/twine_ring.png");
 pub const RING_FRAMES: usize = 24;
 pub const RING_COLS: usize = 6;
+/// The bar's duplex over one turn about its axis: [`crate::twine_art::BAR_FRAMES`] frames,
+/// each a strip as long as the widest bar, one under another (`examples/bar_frames.rs`).
+const BAR_PNG: &[u8] = include_bytes!("../assets/twine_bar.png");
 
 const ICON_PNG: &[u8] = include_bytes!("../assets/app_icon.png");
 
@@ -78,10 +79,7 @@ pub fn ring_uv(k: usize) -> Rect {
 /// decades. A gauge of convergence, and no estimate of the time left.
 #[must_use]
 pub fn gauge(start: f64, now: f64, stop: f64) -> f32 {
-    if !(start > stop && now > 0.0 && stop > 0.0) {
-        return 0.0;
-    }
-    ((start / now).ln() / (start / stop).ln()).clamp(0.0, 1.0) as f32
+    rnatwine_run::progress::stage_gauge(start, now, stop)
 }
 
 /// Where the bar's tip is, points from its left end, in a bar `width` points long at
@@ -91,12 +89,11 @@ pub fn bar_tip(width: f32, fraction: f32) -> f32 {
     (fraction.clamp(0.0, 1.0) * width).max(BAR_STUB).min(width)
 }
 
-/// The picture's coordinate along the helix at `x` points left of the tip (negative), for a
-/// helix of `pitch` points a turn at `turn` (0 to 1). The picture repeats every 1; as the
-/// turn advances a point of the picture moves toward the tip.
+/// The bar's frame at `turn` (0 to 1) of the duplex's turn.
 #[must_use]
-pub fn bar_u(x: f32, pitch: f32, turn: f32) -> f32 {
-    x / pitch - turn
+pub fn bar_frame_at(turn: f32) -> usize {
+    use crate::twine_art::BAR_FRAMES;
+    ((turn.rem_euclid(1.0) * BAR_FRAMES as f32) as usize).min(BAR_FRAMES - 1)
 }
 
 /// The pictures, as textures.
@@ -105,6 +102,7 @@ pub struct Art {
     logo: egui::TextureHandle,
     ring: egui::TextureHandle,
     tile: egui::TextureHandle,
+    bar: egui::TextureHandle,
     /// The tile's width over its height.
     tile_aspect: f32,
 }
@@ -130,6 +128,7 @@ impl Art {
             logo: ctx.load_texture("logo", decode(LOGO_PNG), smooth),
             ring: ctx.load_texture("twine_ring", decode(RING_PNG), smooth),
             tile: ctx.load_texture("twine_tile", tile, repeat),
+            bar: ctx.load_texture("twine_bar", decode(BAR_PNG), smooth),
             tile_aspect,
         }
     }
@@ -194,7 +193,7 @@ impl Art {
     }
 
     /// The progress bar across the width there is: a well, and in it the twine duplex from
-    /// the well's left end to its tip at `fraction`, turning.
+    /// the well's left end to its tip at `fraction`, turning about its axis.
     pub fn bar(&self, ui: &mut egui::Ui, fraction: f32) -> egui::Response {
         let pal = crate::theme::of(ui);
         let width = ui.available_width();
@@ -204,17 +203,23 @@ impl Art {
         p.rect_filled(rect, round, pal.window);
         let edge = egui::Stroke::new(1.0, pal.line);
         p.rect_stroke(rect, round, edge, egui::epaint::StrokeKind::Inside);
-        ui.ctx().request_repaint();
+        // Drawn again when the next frame is due, not before.
+        use crate::twine_art::{BAR_FRAMES, BAR_H_PX, BAR_W};
+        let frame_s = TURN_S / BAR_FRAMES as f64;
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(frame_s));
         let inner = rect.shrink2(Vec2::new(12.0, (WELL_H - BAR_H) * 0.5));
         let tip = bar_tip(inner.width(), fraction);
-        let (pitch, turn) = (BAR_H * self.tile_aspect, turn_at(ui.input(|i| i.time)));
+        // The frame's strip, from the bar's left end: its length in points at the bar's height.
+        let f = bar_frame_at(turn_at(ui.input(|i| i.time)));
+        let strip = BAR_H * BAR_W as f32 / BAR_H_PX as f32;
+        let (v0, v1) = (f as f32 / BAR_FRAMES as f32, (f + 1) as f32 / BAR_FRAMES as f32);
         // Three columns of corners: the left end, where the tip's fade begins, the tip.
         let xs = [0.0, (tip - BAR_FADE).max(0.0), tip];
         let inks = [Color32::WHITE, Color32::WHITE, Color32::TRANSPARENT];
-        let mut mesh = egui::Mesh::with_texture(self.tile.id());
+        let mut mesh = egui::Mesh::with_texture(self.bar.id());
         for (x, ink) in xs.into_iter().zip(inks) {
-            let u = bar_u(x - tip, pitch, turn);
-            for (y, v) in [(inner.top(), 0.0), (inner.bottom(), 1.0)] {
+            let u = (x / strip).min(1.0);
+            for (y, v) in [(inner.top(), v0), (inner.bottom(), v1)] {
                 mesh.vertices.push(egui::epaint::Vertex {
                     pos: Pos2::new(inner.left() + x, y),
                     uv: Pos2::new(u, v),

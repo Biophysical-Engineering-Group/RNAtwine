@@ -23,8 +23,15 @@ pub const PICK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
 
 /// Colour format for offscreen (headless) rendering.
 ///
-/// `Rgba8UnormSrgb`, matching the interactive surface's sRGB encoding; reading a non-sRGB target into an sRGB PNG renders darker than on screen.
-pub const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+/// `Rgba8Unorm`, as the window's surface: egui-wgpu picks `Rgba8Unorm` or `Bgra8Unorm` for it,
+/// never an sRGB format, so the shaders' output is stored as it is and an offscreen image has
+/// the bytes the screen shows. An sRGB target would encode that output a second time and the
+/// picture would come out paler and flatter than the view.
+pub const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+/// The view-space direction toward the light the view has always had: from the upper right,
+/// in front (about 57 degrees round from the right and 50 up toward the viewer).
+pub const LIGHT_DIR: [f32; 3] = [0.35, 0.55, 0.76];
 
 /// Camera and lighting block. Layout must match `shaders/common.wgsl`'s `Uniforms` (see contract comment there).
 #[repr(C)]
@@ -39,8 +46,31 @@ pub struct Uniforms {
     pub viewport: [f32; 4],
     /// View-space direction toward the light, `w` unused.
     pub light_dir: [f32; 4],
-    /// `(ambient, 0, 0, 0)`.
+    /// `(ambient, rim, edge, 0)`: [`Lighting`]'s three terms.
     pub params: [f32; 4],
+}
+
+/// How the model is lit for the ground it is drawn on: the share of light that reaches the
+/// side turned away, a rim of light added at the outline, and a darkening of the outline.
+///
+/// On a dark ground a lit outline lifts the model off the ground. On a light ground the same
+/// outline melts into it and the side turned away reads as mud, so there the side turned away
+/// gets more light and the outline is darkened instead, as a pen line would draw it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Lighting {
+    /// Share of the light reaching a surface turned away from it, 0..1.
+    pub ambient: f32,
+    /// Light added at the outline (a rim), 0..1.
+    pub rim: f32,
+    /// Share of its color the outline loses, 0..1.
+    pub edge: f32,
+}
+
+impl Lighting {
+    /// For the dark ground: the lighting the view has always had.
+    pub const DARK_GROUND: Self = Self { ambient: 0.28, rim: 0.18, edge: 0.0 };
+    /// For the light ground: brighter shadows and a drawn outline, no rim.
+    pub const LIGHT_GROUND: Self = Self { ambient: 0.46, rim: 0.0, edge: 0.62 };
 }
 
 impl Uniforms {
@@ -55,9 +85,17 @@ impl Uniforms {
             // Fixed in VIEW space so the lighting does not swing as the camera
             // orbits; a world-fixed light would make a rotating structure appear
             // to change colour.
-            light_dir: [0.35, 0.55, 0.76, 0.0],
-            params: [0.28, 0.0, 0.0, 0.0],
+            light_dir: [LIGHT_DIR[0], LIGHT_DIR[1], LIGHT_DIR[2], 0.0],
+            params: [0.0; 4],
         }
+        .lit(Lighting::DARK_GROUND)
+    }
+
+    /// These uniforms under `l`.
+    #[must_use]
+    pub fn lit(mut self, l: Lighting) -> Self {
+        self.params = [l.ambient, l.rim, l.edge, 0.0];
+        self
     }
 }
 
@@ -115,6 +153,30 @@ pub struct TwineInstance {
     pub _pad1: f32,
     pub n_b: [f32; 3],
     pub _pad2: f32,
+}
+
+impl TwineInstance {
+    /// The segment as a plain capsule: a tube from `a` to `b` and a ball at each end, in the
+    /// segment's colors. How the CPU rasteriser draws a twine segment, and the twine view's
+    /// plain tubes ([`crate::build_draw::ViewOptions::plain_twine`]).
+    #[must_use]
+    pub fn capsule(&self) -> (CylinderInstance, [SphereInstance; 2]) {
+        let ball =
+            |centre, colour| SphereInstance { centre, radius: self.radius, colour, id: u32::MAX };
+        (
+            CylinderInstance {
+                a: self.a,
+                radius: self.radius,
+                b: self.b,
+                _pad: 0.0,
+                colour_a: self.colour_a,
+                id_a: u32::MAX,
+                colour_b: self.colour_b,
+                id_b: u32::MAX,
+            },
+            [ball(self.a, self.colour_a), ball(self.b, self.colour_b)],
+        )
+    }
 }
 
 const TWINE_ATTRS: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![

@@ -1,6 +1,10 @@
 //! CPU rasteriser mirroring the GPU impostor path: same [`DrawData`], analytic
 //! intersections, and 0..1 depth convention, so results should match the GPU
 //! output. Does not verify the wgpu pipelines themselves run correctly.
+//!
+//! Colors are written as they come out of the shading, as the window's surface (not an sRGB
+//! format, see [`crate::render::OFFSCREEN_FORMAT`]) stores the shaders' output, so a picture
+//! has the bytes the screen shows. The `background` is likewise the ground as shown.
 
 use crate::render::{CylinderInstance, DrawData, SphereInstance, Uniforms};
 use rnatwine_run::colour::{self, to_srgb8};
@@ -133,19 +137,32 @@ fn hit_cylinder(dir: Vec3, a: Vec3, b: Vec3, radius: f32) -> Option<(f32, Vec3, 
     Some((t, n, s))
 }
 
-/// Lighting, matching `common.wgsl::shade` term for term.
-fn shade(base: [f32; 3], n: Vec3, view_pos: Vec3, light: Vec3, ambient: f32) -> [f32; 3] {
+/// WGSL's `smoothstep`.
+fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Lighting, matching `common.wgsl::shade` term for term. `params` is the uniform block's:
+/// ambient, rim and edge ([`crate::render::Lighting`]).
+pub(crate) fn shade(
+    base: [f32; 3],
+    n: Vec3,
+    view_pos: Vec3,
+    light: Vec3,
+    params: [f32; 4],
+) -> [f32; 3] {
+    let [ambient, rim_k, edge_k, _] = params;
     let n = normalize_or(n, [0.0, 0.0, 1.0]);
     let l = normalize_or(light, [0.0, 0.0, 1.0]);
     let diffuse = dot(n, l).max(0.0);
     let fill = dot(n, normalize_or([-l[0], -l[1], 0.35], [0.0, 0.0, 1.0])).max(0.0) * 0.25;
     let v = normalize_or(scale(view_pos, -1.0), [0.0, 0.0, 1.0]);
-    let rim = (1.0 - dot(n, v).max(0.0)).powi(3) * 0.18;
-    [
-        base[0] * (ambient + (1.0 - ambient) * (diffuse + fill)) + rim,
-        base[1] * (ambient + (1.0 - ambient) * (diffuse + fill)) + rim,
-        base[2] * (ambient + (1.0 - ambient) * (diffuse + fill)) + rim,
-    ]
+    let grazing = 1.0 - dot(n, v).max(0.0);
+    let rim = grazing.powi(3) * rim_k;
+    let edge = smoothstep(0.45, 1.0, grazing) * edge_k;
+    let lit = (ambient + (1.0 - ambient) * (diffuse + fill)) * (1.0 - edge);
+    [base[0] * lit + rim, base[1] * lit + rim, base[2] * lit + rim]
 }
 
 /// Transform an instance's world-space points into view space once, up front.
@@ -185,7 +202,7 @@ pub fn render(
     let view = Mat4 { cols: uniforms.view };
     let proj = Mat4 { cols: uniforms.proj };
     let light = [uniforms.light_dir[0], uniforms.light_dir[1], uniforms.light_dir[2]];
-    let ambient = uniforms.params[0];
+    let params = uniforms.params;
 
     // Recover the frustum from the projection matrix rather than passing the
     // camera separately — one source of truth for the ray directions.
@@ -193,25 +210,10 @@ pub fn render(
     let sy = proj.at(1, 1);
 
     // A twine segment is drawn here as its plain capsule: the twine pattern is the GPU shader's.
-    let twine_ends = data.twines.iter().flat_map(|r| {
-        [(r.a, r.colour_a), (r.b, r.colour_b)].map(|(centre, colour)| SphereInstance {
-            centre,
-            radius: r.radius,
-            colour,
-            id: u32::MAX,
-        })
-    });
-    let twine_tubes = data.twines.iter().map(|r| CylinderInstance {
-        a: r.a,
-        radius: r.radius,
-        b: r.b,
-        _pad: 0.0,
-        colour_a: r.colour_a,
-        id_a: u32::MAX,
-        colour_b: r.colour_b,
-        id_b: u32::MAX,
-    });
-    let all_spheres: Vec<SphereInstance> = data.spheres.iter().copied().chain(twine_ends).collect();
+    let (twine_tubes, twine_ends): (Vec<CylinderInstance>, Vec<[SphereInstance; 2]>) =
+        data.twines.iter().map(crate::render::TwineInstance::capsule).unzip();
+    let all_spheres: Vec<SphereInstance> =
+        data.spheres.iter().copied().chain(twine_ends.into_iter().flatten()).collect();
     let all_cylinders: Vec<CylinderInstance> =
         data.cylinders.iter().copied().chain(twine_tubes).collect();
     let spheres: Vec<ViewSphere> = all_spheres
@@ -329,7 +331,7 @@ pub fn render(
             }
 
             let c = match hit {
-                Some(h) => shade(h.base, h.n, h.p, light, ambient),
+                Some(h) => shade(h.base, h.n, h.p, light, params),
                 None => background,
             };
             let out = ((py / ss) * width + (px / ss)) as usize;
@@ -342,7 +344,7 @@ pub fn render(
 
     let mut rgba = Vec::with_capacity((width * height * 4) as usize);
     for c in &accum {
-        let s = to_srgb8(*c);
+        let s = c.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
         rgba.extend_from_slice(&[s[0], s[1], s[2], 255]);
     }
     Image { width, height, rgba }

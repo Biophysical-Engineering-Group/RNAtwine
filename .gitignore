@@ -13,6 +13,9 @@
 .Spotlight-V100
 .Trashes
 
+# The editor's working copies, beside each design it edits (`adjust::WORK_DIR`)
+.rnatwine-adjust/
+
 # Scratch and rendered images (regenerate renders with
 # `cargo run --release --example atomistic_renders -p rnatwine-app`)
 /_scratch/

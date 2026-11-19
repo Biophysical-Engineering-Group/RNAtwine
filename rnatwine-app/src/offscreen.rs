@@ -131,6 +131,24 @@ impl OffscreenTarget {
         uniforms: &Uniforms,
         clear: [f64; 3],
     ) -> Result<Vec<u8>> {
+        let [r, g, b] = clear;
+        self.render_on(device, queue, renderer, data, uniforms, [r, g, b, 1.0])
+    }
+
+    /// [`Self::render`] on a ground of `clear` with its alpha: 0 leaves the ground
+    /// transparent.
+    ///
+    /// # Errors
+    /// If the buffer mapping fails.
+    pub fn render_on(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        renderer: &mut Renderer,
+        data: &DrawData,
+        uniforms: &Uniforms,
+        clear: [f64; 4],
+    ) -> Result<Vec<u8>> {
         renderer.upload(device, queue, data);
         renderer.set_uniforms(queue, uniforms);
 
@@ -148,7 +166,7 @@ impl OffscreenTarget {
                             r: clear[0],
                             g: clear[1],
                             b: clear[2],
-                            a: 1.0,
+                            a: clear[3],
                         }),
                         store: wgpu::StoreOp::Store,
                     },

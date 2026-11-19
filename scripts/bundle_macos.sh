@@ -50,6 +50,8 @@ MIN_MACOS="11.0"                 # arm64 floor; wgpu/Metal needs Big Sur or late
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 out_dir="$repo_root/bin"
+# Cargo's output directory: `target/` unless CARGO_TARGET_DIR says otherwise.
+target_dir="${CARGO_TARGET_DIR:-$repo_root/target}"
 do_build=1
 
 while [ $# -gt 0 ]; do
@@ -79,7 +81,7 @@ if [ "$do_build" -eq 1 ]; then
   ( cd "$repo_root" && cargo build --release -p rnatwine-app -p rnatwine-cli )
 fi
 
-binary="$repo_root/target/release/$BIN_NAME"
+binary="$target_dir/release/$BIN_NAME"
 if [ ! -f "$binary" ]; then
   echo "no binary at $binary — run without --no-build" >&2
   exit 1
@@ -117,7 +119,7 @@ icon_dst="$contents/Resources/$APP_NAME.icns"
 echo "==> icon"
 icon_done=0
 if [ -f "$master" ]; then
-  tmp_icon="$(mktemp -d)"
+  tmp_icon="$(mktemp -d "${TMPDIR:-/tmp}/rnatwine-icon.XXXXXX")"
   iconset="$tmp_icon/$APP_NAME.iconset"
   mkdir -p "$iconset"
   for sz in 16 32 128 256 512; do
@@ -183,7 +185,7 @@ cat > "$contents/Info.plist" <<PLIST
 	<key>NSSupportsAutomaticGraphicsSwitching</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>
-	<string>MIT licensed. Rust port of RNAtwine 0.44.0.</string>
+	<string>Elastic relaxation of RNA origami designs. MIT licensed.</string>
 </dict>
 </plist>
 PLIST
@@ -212,7 +214,7 @@ if [ -f "$contents/Resources/$APP_NAME.icns" ]; then
   echo "    icon: $(du -h "$contents/Resources/$APP_NAME.icns" | cut -f1)"
 fi
 
-cli="$repo_root/target/release/rnatwine"
+cli="$target_dir/release/rnatwine"
 if [ -f "$cli" ]; then
   cp "$cli" "$out_dir/rnatwine"
   chmod +x "$out_dir/rnatwine"

@@ -126,3 +126,21 @@ fn the_seam_the_renderer_declared_is_now_implemented() {
     assert_eq!(s.n_residues(), 1);
     assert!(!s.atoms.is_empty(), "the wired source must produce atoms");
 }
+
+#[test]
+fn phosphate_oxygens_are_bonded_whichever_convention_names_them() {
+    // The placement templates write `OP1`/`OP2`; the library `O1P`/`O2P`.
+    for (op1, op2) in [("OP1", "OP2"), ("O1P", "O2P")] {
+        let res: Residue = vec![
+            ("P".into(), [0.0, 0.0, 0.0]),
+            (op1.into(), [0.0, 1.5, 0.0]),
+            (op2.into(), [0.0, -1.5, 0.0]),
+            ("O5*".into(), [1.6, 0.0, 0.0]),
+        ];
+        let placed: BTreeMap<usize, Residue> = [(0, res)].into_iter().collect();
+        let b = assemble(&placed, &['A'], 1, SequenceSource::AllG);
+        let bonded: std::collections::BTreeSet<u32> =
+            b.structure.bonds.iter().flat_map(|&(x, y)| [x, y]).collect();
+        assert_eq!(bonded.len(), 4, "{op1}/{op2}: every atom bonded, {:?}", b.structure.bonds);
+    }
+}

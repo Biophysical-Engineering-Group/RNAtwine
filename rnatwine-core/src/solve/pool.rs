@@ -33,10 +33,10 @@ pub const POOL_SPIN: Duration = Duration::from_micros(30);
 /// split over entries, never over terms, so every entry adds its terms in attachment order.
 pub const REDUCE_CHUNK: usize = 8192;
 
-/// Environment variable capping the threads a run uses at once: a solve's own thread with its
-/// term workers, the conformers a junction-state search solves side by side, a single
-/// evaluation's term threads, and the PDB export's workers (which it sets). Unset, unparsable
-/// or 0: no cap.
+/// Environment variable setting the threads a run draws on at once ([`thread_budget`]): a
+/// solve's own thread with its term workers, the conformers a junction-state search and the
+/// starts a chain relaxes side by side, a single evaluation's term threads, and the PDB
+/// export's workers (which it sets). Unset, unparsable or 0: half the cores.
 pub const THREADS_ENV: &str = "RNATWINE_THREADS";
 
 /// A cap set by the caller ([`set_thread_cap`]); 0 is none, and [`THREADS_ENV`] is read.
@@ -50,8 +50,9 @@ thread_local! {
     static SERIAL: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Cap every later fan-out of this process at `n` threads (0: back to [`THREADS_ENV`]); the
-/// CLI's `--threads`. Results do not depend on it, only the wall time.
+/// Set the threads every later fan-out of this process draws on to `n` (0: back to
+/// [`THREADS_ENV`], else half the cores), above or below the default half; the CLI's
+/// `--threads` and the app's CPU setting. Results do not depend on it, only the wall time.
 pub fn set_thread_cap(n: usize) {
     CAP.store(n, Ordering::Relaxed);
 }
@@ -81,18 +82,26 @@ pub fn serial_on_this_thread() -> bool {
     SERIAL.with(Cell::get)
 }
 
+/// The threads a run draws on at once on a machine of `cores`: `cap` ([`thread_cap`]) when one
+/// is set, above or below half the cores, else half the cores; at least 1 and at most `cores`.
+/// A minimization's own thread with its term workers, and the conformers or starts solved side
+/// by side, each take at most this many, so by default a run leaves half the machine free.
+#[must_use]
+pub fn thread_budget(cores: usize, cap: Option<usize>) -> usize {
+    cap.unwrap_or(cores / 2).clamp(1, cores.max(1))
+}
+
 /// Workers for a minimization of `n_nt` nucleotides with `n_terms` attached terms on a
 /// machine of `cores` under the thread cap `cap` ([`thread_cap`]): 0 (serial) below
 /// [`POOL_MIN_NT`], with fewer than two terms, or on a serial thread. The minimization's own
-/// thread and its workers together take at most half the cores, as a conformer search does,
-/// so a solve leaves the rest of the machine free, and at most `cap`.
+/// thread and its workers together take at most the thread budget ([`thread_budget`]: half
+/// the cores unless `cap` says otherwise), and never more than [`POOL_WORKERS`] workers.
 #[must_use]
 pub fn workers_for(n_nt: usize, n_terms: usize, cores: usize, cap: Option<usize>) -> usize {
     if serial_on_this_thread() || n_nt < POOL_MIN_NT || n_terms < 2 {
         return 0;
     }
-    let w = POOL_WORKERS.min((cores / 2).saturating_sub(1)).min(n_terms - 1);
-    cap.map_or(w, |c| w.min(c.saturating_sub(1)))
+    POOL_WORKERS.min(thread_budget(cores, cap).saturating_sub(1)).min(n_terms - 1)
 }
 
 /// One attached term and its last energy; its gradient buffer is [`Shared::bufs`]' entry.

@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::{AtomisticIntent, Representation};
 use egui::epaint::Vertex;
 
 fn vertex(x: f32, y: f32, c: Color32) -> Vertex {
@@ -200,4 +201,225 @@ fn a_two_finger_drag_carries_the_structure_with_the_pointer() {
     assert!(moved.x > 40.0 && moved.x <= 60.5, "moved {moved:?} for a drag of (60, 30)");
     assert!(moved.y > 20.0 && moved.y <= 30.5, "moved {moved:?} for a drag of (60, 30)");
     assert!(rect.contains(drawn(&s)), "the design is still in the view");
+}
+
+/// A click at `at`: the pointer moves there, then the primary button goes down and up.
+fn click(s: &mut Shell, at: egui::Pos2) {
+    s.events.push(egui::Event::PointerMoved(at));
+    s.frame();
+    for pressed in [true, false] {
+        s.events.push(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        });
+        s.frame();
+    }
+    s.events.push(egui::Event::PointerGone);
+    s.frame();
+}
+
+fn press(s: &mut Shell, key: egui::Key) {
+    for pressed in [true, false] {
+        s.events.push(egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::default(),
+        });
+        s.frame();
+    }
+    s.frame();
+}
+
+#[test]
+fn a_click_selects_the_nucleotide_drawn_there_in_the_coarse_and_the_twine_view() {
+    let fx = rnatwine_fixture::labelled("app-shell-pick", "closed");
+    let mut s = Shell::new([1100.0, 700.0], 1.0);
+    s.app.adopt(&fx.dat);
+    s.settle();
+    for rep in [Representation::Coarse, Representation::Twine] {
+        s.app.representation = rep;
+        s.app.select_nt(None, None);
+        s.settle();
+        let (nt, at) = super::front_paired(&s.app).expect("a paired nucleotide in front");
+        // Before the click the pointer over it rings it.
+        s.events.push(egui::Event::PointerMoved(at));
+        s.frame();
+        assert_eq!(s.app.hover, Some(nt), "{rep:?}: the pointer is over {nt}");
+        click(&mut s, at);
+        assert_eq!(s.app.selection, Some(nt), "{rep:?}");
+        let r = s.app.nt_report.as_ref().expect("the card's report");
+        assert_eq!(r.nt, nt);
+        assert!(r.partner.is_some(), "a paired nucleotide's card names its partner");
+        assert!(r.conformation.is_none(), "no atoms are built yet");
+    }
+    // A click on empty ground lets go, and the card with it.
+    let corner = s.app.view_rect.left_bottom() + egui::vec2(6.0, -6.0);
+    click(&mut s, corner);
+    assert_eq!(s.app.selection, None);
+    assert!(s.app.nt_report.is_none());
+}
+
+#[test]
+fn the_arrows_walk_the_selection_along_its_strand_p_crosses_and_escape_lets_go() {
+    let fx = rnatwine_fixture::labelled("app-shell-keys", "closed");
+    let mut s = Shell::new([1100.0, 700.0], 1.0);
+    s.app.adopt(&fx.dat);
+    s.settle();
+    let (nt, _) = super::front_paired(&s.app).expect("a paired nucleotide in front");
+    s.app.select_nt(Some(nt), None);
+    s.frame();
+    let r = s.app.nt_report.clone().expect("report");
+    if let Some(next) = r.prime3 {
+        press(&mut s, egui::Key::ArrowRight);
+        assert_eq!(s.app.selection, Some(next.nt));
+        press(&mut s, egui::Key::ArrowLeft);
+        assert_eq!(s.app.selection, Some(nt), "left undoes right");
+    }
+    let partner = r.partner.expect("paired").nt;
+    press(&mut s, egui::Key::P);
+    assert_eq!(s.app.selection, Some(partner));
+    press(&mut s, egui::Key::P);
+    assert_eq!(s.app.selection, Some(nt), "the partner's partner is where it started");
+    press(&mut s, egui::Key::Escape);
+    assert_eq!(s.app.selection, None);
+}
+
+#[test]
+fn a_click_in_the_full_atom_view_selects_the_residue_and_measures_its_conformation() {
+    let fx = rnatwine_fixture::labelled("app-shell-atoms", "closed");
+    let mut s = Shell::new([1100.0, 700.0], 1.0);
+    s.app.adopt(&fx.dat);
+    s.settle();
+    s.app.start_relax();
+    s.settle();
+    assert!(s.app.solved.is_some(), "the fixture did not relax: {}", s.app.status);
+    s.app.representation = Representation::Atomistic;
+    s.app.start_atomistic(AtomisticIntent::View);
+    s.settle();
+    assert!(s.app.atoms_on_screen(), "the atoms were not built: {}", s.app.status);
+    let (nt, at) = super::front_paired(&s.app).expect("a paired residue in front");
+    click(&mut s, at);
+    assert_eq!(s.app.selection, Some(nt));
+    let c = s.app.nt_report.as_ref().and_then(|r| r.conformation.clone()).expect("conformation");
+    assert!(c.pucker_deg.is_some_and(|p| (0.0..360.0).contains(&p)), "{c:?}");
+    assert!(c.chi_deg.is_some(), "{c:?}");
+    assert!(
+        c.c1c1_ang.is_some_and(|d| (6.0..14.0).contains(&d)),
+        "a paired residue's C1'-C1': {c:?}"
+    );
+    // The click landed on an atom of the residue: it is named.
+    assert!(c.clicked_atom.is_some(), "{c:?}");
+    // The selected residue and its partner are drawn marked: their balls are larger than
+    // those of the same atoms elsewhere (each residue's largest ball, its P or a ring atom).
+    let partner = s.app.nt_report.as_ref().and_then(|r| r.partner).expect("paired").nt;
+    let largest = |keep: &dyn Fn(u32) -> bool| {
+        s.app.draw.spheres.iter().filter(|b| keep(b.id)).map(|b| b.radius).fold(0.0, f32::max)
+    };
+    let (sel, other) = (largest(&|id| id == nt), largest(&|id| id != nt && id != partner));
+    assert!(
+        sel > 0.0 && (sel / other - crate::atomistic::FOCUS_BALL_SCALE).abs() < 0.35,
+        "{sel} vs {other}"
+    );
+}
+
+#[test]
+fn a_loop_drawn_open_takes_one_short_row_that_fits_the_smallest_window() {
+    let fx = rnatwine_fixture::labelled("app-shell-open-loop", "open");
+    let mut s = Shell::new([900.0, 600.0], 1.0);
+    s.app.adopt(&fx.dat);
+    s.settle();
+    assert!(s.app.loaded.is_some(), "the fixture did not open: {}", s.app.status);
+    s.app.step = Step::Build;
+    s.app.assemble_started = true;
+    s.settle();
+    let (top, _) = rnatwine_core::model::loop_roles::decision_order(&s.app.loops);
+    let shown: Vec<_> = s.app.loops.iter().map(|l| (l.key.clone(), l.drawn_nm, l.role)).collect();
+    assert!(!top.is_empty(), "a loop needs a decision: {shown:?}");
+    assert!(s.app.side_overflow <= 0.5, "{:.0} pt too wide", s.app.side_overflow);
+}
+
+#[test]
+fn the_toolbar_keeps_its_width_and_thermal_motion_and_the_drawn_switch_wait_for_a_relax() {
+    use rnatwine_run::shown::Shown;
+    let fx = rnatwine_fixture::labelled("app-shell-toolbar", "closed");
+    let mut s = Shell::new([1100.0, 700.0], 1.0);
+    s.app.adopt(&fx.dat);
+    s.settle();
+    let why = s.app.breathe_blocked().unwrap_or_default();
+    assert!(why.starts_with("Needs a relaxed structure"), "{why}");
+    // Every color mode in both styles: neither group of the toolbar moves.
+    let mut widths = Vec::new();
+    for rep in [Representation::Coarse, Representation::Twine] {
+        s.app.representation = rep;
+        for m in crate::app::COLOUR_MENU {
+            s.app.view.colour_mode = m;
+            s.app.draw_state.mark_dirty();
+            s.settle();
+            widths.push(s.app.toolbar_w);
+        }
+    }
+    let same = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 0.5 && (a[1] - b[1]).abs() < 0.5;
+    assert!(widths.windows(2).all(|w| same(w[0], w[1])), "{widths:?}");
+    // A relax adds nothing to the toolbar: the switch was there, grayed, all along.
+    s.app.representation = Representation::Coarse;
+    s.app.start_relax();
+    s.settle();
+    assert!(s.app.solved.is_some(), "the fixture did not relax: {}", s.app.status);
+    s.settle();
+    assert!(same(s.app.toolbar_w, widths[0]), "{:?} then {:?}", widths[0], s.app.toolbar_w);
+    assert_eq!(s.app.breathe_blocked(), None);
+    // Drawn shows the shape the relax started from and keeps the result; Relaxed returns.
+    s.app.set_showing_start(true);
+    assert!(matches!(s.app.shown, Some(Shown::RelaxStart { .. })) && s.app.solved.is_some());
+    assert!(s.app.breathe_blocked().is_some(), "thermal motion moves the relaxed structure only");
+    s.app.set_showing_start(false);
+    assert!(matches!(s.app.shown, Some(Shown::Relaxed { .. })));
+}
+
+#[test]
+fn the_drawing_follows_the_settings_it_is_built_under_once_they_stand() {
+    let fx = rnatwine_fixture::labelled("app-shell-redraw", "closed");
+    let mut s = Shell::new([900.0, 600.0], 1.0);
+    s.app.adopt(&fx.dat);
+    s.settle();
+    let first = s.app.drawn_under.clone();
+    assert!(!first.is_empty() && first == s.app.drawing_sig());
+    s.app.flags.kl_break_test = !s.app.flags.kl_break_test;
+    s.settle();
+    assert_eq!(s.app.drawn_under, first, "not rebuilt before the settings have stood");
+    std::thread::sleep(crate::app::REDRAW_SETTLE + Duration::from_millis(100));
+    s.settle();
+    assert_eq!(s.app.drawn_under, s.app.drawing_sig(), "{}", s.app.status);
+    assert!(s.app.load_error.is_none(), "{:?}", s.app.load_error);
+    assert!(s.app.solved.is_none() && s.app.loaded.is_some());
+}
+
+#[test]
+fn the_view_windows_open_one_at_a_time_over_the_view_clear_of_the_rail() {
+    use crate::app::ViewWindow;
+    let fx = rnatwine_fixture::labelled("app-shell-windows", "closed");
+    let mut s = Shell::new([1100.0, 700.0], 1.0);
+    s.app.adopt(&fx.dat);
+    s.settle();
+    for (which, id) in [
+        (ViewWindow::Options, crate::app::VIEW_OPTIONS_ID),
+        (ViewWindow::Camera, crate::app::CAMERA_ID),
+    ] {
+        s.app.open_view_window(which);
+        s.settle();
+        assert_eq!(
+            (s.app.view_options, s.app.camera_dialog),
+            (which == ViewWindow::Options, which == ViewWindow::Camera),
+            "one window at a time"
+        );
+        let view = s.app.view_rect;
+        let r = s.ctx.memory(|m| m.area_rect(egui::Id::new(id))).expect(id);
+        assert!(view.expand(0.5).contains_rect(r), "{id} {r:?} is not over the view {view:?}");
+    }
+    s.app.open_view_window(ViewWindow::Camera);
+    assert!(!s.app.view_options && !s.app.camera_dialog, "a second click closes it");
 }

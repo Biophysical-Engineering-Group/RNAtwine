@@ -192,6 +192,10 @@ pub enum Loops {
     /// One loop declared between the two helices, so its halves are built a helix
     /// separation apart: open at build, and far from wherever its cage is laid.
     OpenAcrossHelices,
+    /// Two loops declared between the two helices, each pairing a block of one helix with a
+    /// block of the other, side by side: two clasps sealing one seam, as a triangle's corner
+    /// loops do.
+    TwoOpenAcrossHelices,
 }
 
 /// What to write.
@@ -239,6 +243,12 @@ pub fn one_open_loop(tag: &str) -> Fixture {
     write(tag, &Plan { loops: Loops::OpenAcrossHelices, ..Plan::default() })
 }
 
+/// Two loops declared across the two helices, both open at the built geometry.
+#[must_use]
+pub fn two_open_loops(tag: &str) -> Fixture {
+    write(tag, &Plan { loops: Loops::TwoOpenAcrossHelices, ..Plan::default() })
+}
+
 /// The design shapes a solve test picks from, by label: `"open"` for a loop built far from
 /// its cage, `"bare"` for a closed loop whose pairs were never annotated, anything else for a
 /// closed, fully annotated design. One naming scheme, so two tests never share scratch files.
@@ -247,6 +257,7 @@ pub fn labelled(tag: &str, label: &str) -> Fixture {
     let tag = format!("{tag}-{label}");
     match label {
         "open" => one_open_loop(&tag),
+        "two_open" => two_open_loops(&tag),
         "bare" => two_loops_without_loop_traps(&tag),
         _ => two_loops(&tag, Declare::Both),
     }
@@ -314,10 +325,18 @@ fn write_design(dir: &Path, name: &str, plan: &Plan) -> Fixture {
     // its own. A closed loop's halves pair inside one helix; the open loop's halves are the same
     // pair spanning both, which puts them a helix separation apart.
     let open = matches!(loops, Loops::OpenAcrossHelices);
+    let two_open = matches!(loops, Loops::TwoOpenAcrossHelices);
     let pk = [('[', ']'), ('{', '}')];
     let mut structure = String::new();
     for pi in 0..pieces.len() {
-        let (fwd_ch, rev_ch) = if open {
+        let (fwd_ch, rev_ch) = if two_open {
+            // Two layers across both pieces: the first piece opens both, the second closes.
+            if pi == 0 {
+                ('[', '{')
+            } else {
+                ('}', ']')
+            }
+        } else if open {
             // One layer across both pieces: the first piece opens it, the second closes.
             if pi == 0 {
                 ('[', '.')
@@ -343,7 +362,12 @@ fn write_design(dir: &Path, name: &str, plan: &Plan) -> Fixture {
     // The partners of a forward range descend: a range runs from the partner of the last
     // forward site to the partner of the first.
     let rev_of = |off: usize| (off + per_piece - 1 - f1, off + per_piece - 1 - f0);
-    if open {
+    if two_open {
+        keys.push("loop1".to_string());
+        ranges.push(((f0, f1), rev_of(per_piece)));
+        keys.push("loop2".to_string());
+        ranges.push(((per_piece + f0, per_piece + f1), rev_of(0)));
+    } else if open {
         keys.push("loop1".to_string());
         ranges.push(((f0, f1), rev_of(per_piece)));
     } else {

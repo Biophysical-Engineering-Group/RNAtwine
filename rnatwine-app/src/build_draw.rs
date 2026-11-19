@@ -44,17 +44,82 @@ pub struct ViewOptions {
     /// while a highlight is active (a selection or a KL unit); with nothing
     /// highlighted, nothing is dimmed.
     pub dim_unhighlighted: bool,
-    /// The model is drawn at this share of its linear brightness (the light theme's is
-    /// below 1: [`crate::theme::Palette::model_gain`]).
-    pub gain: f32,
+    /// Pale colors lose up to this share of their brightness ([`deepened`]): the light
+    /// ground's [`crate::theme::Palette::model_deepen`]. 0 draws every color as it is.
+    pub deepen: f32,
     /// The ground the view is drawn on, linear RGB: what dimmed geometry fades toward.
     pub ground: Rgb,
     /// The twine style's strand colour when nothing is mapped onto it: one of
     /// `colour::TWINES`.
     pub twine: Rgb,
-    /// In an assembly, each copy's first nucleotide and its twine, ascending, so joined
-    /// copies can be told apart; empty for `twine` throughout.
-    pub twine_by_copy: Vec<(usize, Rgb)>,
+    /// The coarse style's: one of `colour::PLAINS`.
+    pub coarse: Rgb,
+    /// Whether an assembly's copies take the plain colours in turn.
+    pub alternate_copies: bool,
+    /// Draw the twine view's strands as plain tubes: the same path, colors and collars, without
+    /// the laid plies and fibres ([`crate::render::TwineInstance::capsule`]).
+    pub plain_twine: bool,
+    /// The twine's thickness, as a multiple of [`TWINE_RADIUS_NM`].
+    pub twine_width: f32,
+    /// In an assembly, each copy's first nucleotide and its plain colour in the style drawn,
+    /// ascending, so joined copies can be told apart; empty for one colour throughout.
+    pub plain_by_copy: Vec<(usize, Rgb)>,
+}
+
+/// The reference compared with, drawn over the model: a structure's rods, nm.
+pub const REFERENCE_ROD_NM: f32 = 0.12;
+
+/// A density map's surface dots, nm.
+pub const REFERENCE_DOT_NM: f32 = 0.10;
+
+/// The reference's color: a pale lilac no ramp uses.
+pub const REFERENCE_HEX: u32 = 0xc4b2f2;
+
+/// Draw the reference compared with over the model, through the scene's `frame`: a structure's
+/// chains as thin rods through their C1' sites, a map's surface as small dots. Not pickable.
+pub fn add_reference(
+    data: &mut DrawData,
+    o: &rnatwine_run::experiment::Overlay,
+    frame: &rnatwine_run::camera::CanonicalFrame,
+) {
+    let colour = colour::srgb_hex(REFERENCE_HEX);
+    let pts: Vec<Vec3> = o
+        .points
+        .iter()
+        .map(|p| {
+            let q = frame.apply([f64::from(p[0]), f64::from(p[1]), f64::from(p[2])]);
+            [q[0] as f32, q[1] as f32, q[2] as f32]
+        })
+        .collect();
+    if o.joined.is_empty() {
+        data.spheres.extend(pts.iter().map(|&centre| SphereInstance {
+            centre,
+            radius: REFERENCE_DOT_NM,
+            colour,
+            id: u32::MAX,
+        }));
+        return;
+    }
+    for (k, &p) in pts.iter().enumerate() {
+        data.spheres.push(SphereInstance {
+            centre: p,
+            radius: REFERENCE_ROD_NM,
+            colour,
+            id: u32::MAX,
+        });
+        if let (Some(true), Some(&q)) = (o.joined.get(k), pts.get(k + 1)) {
+            data.cylinders.push(CylinderInstance {
+                a: p,
+                radius: REFERENCE_ROD_NM,
+                b: q,
+                _pad: 0.0,
+                colour_a: colour,
+                id_a: u32::MAX,
+                colour_b: colour,
+                id_b: u32::MAX,
+            });
+        }
+    }
 }
 
 /// How far unhighlighted geometry is faded toward the background, 0..1.
@@ -83,10 +148,14 @@ impl Default for ViewOptions {
             highlight_kl: None,
             strain_cap: None,
             dim_unhighlighted: true,
-            gain: 1.0,
+            deepen: 0.0,
             ground: colour::srgb_hex(palette::BACKGROUND),
             twine: colour::srgb_hex(palette::TWINE),
-            twine_by_copy: Vec::new(),
+            coarse: colour::srgb_hex(palette::STRAND),
+            alternate_copies: true,
+            plain_twine: false,
+            twine_width: 1.0,
+            plain_by_copy: Vec::new(),
         }
     }
 }
@@ -98,6 +167,92 @@ pub const HALF_B_HEX: u32 = 0x0033_CCFF;
 
 /// Radius multiplier applied to a selected or highlighted nucleotide.
 pub const HIGHLIGHT_SCALE: f32 = 2.1;
+
+/// Radius multiplier applied to the nucleotide a selected one pairs with.
+pub const PARTNER_SCALE: f32 = 1.6;
+
+/// The color of the nucleotide a selected one pairs with: the sky of a highlighted loop's
+/// second half, so "the other side of the pair" is one color throughout.
+pub const PARTNER_HEX: u32 = HALF_B_HEX;
+
+/// How far the twine style fades the strands away from a selection, 0..1: less than
+/// [`DIM_FACTOR`], since a faded twine is a wide pale band rather than a thin chain.
+pub const TWINE_DIM_FACTOR: f32 = 0.6;
+
+/// The twine is this much thicker along a selected nucleotide, and along its partner: a collar
+/// that stands proud of the strand, so a band half hidden behind another strand still shows.
+pub const TWINE_COLLAR: [f32; 2] = [1.2, 1.1];
+
+/// Radius of the base pair of a selected nucleotide and its partner, nm, in both styles.
+pub const FOCUS_RUNG_NM: f32 = 0.06;
+
+/// What is drawn with a selected nucleotide: the nucleotide it pairs with (its base pair,
+/// else its kissing-loop partner), and the nucleotides either side of both along their
+/// strands, between which they stack. These stay at full color while the rest fades.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Focus {
+    pub selected: u32,
+    pub partner: Option<u32>,
+    /// The backbone and crossover neighbors of the selected nucleotide and of its partner,
+    /// ascending, neither of the two themselves.
+    pub around: Vec<u32>,
+}
+
+impl Focus {
+    /// Whether `i` is drawn at full color with this focus.
+    #[must_use]
+    pub fn keeps(&self, i: u32) -> bool {
+        i == self.selected || Some(i) == self.partner || self.around.binary_search(&i).is_ok()
+    }
+}
+
+/// The [`Focus`] of nucleotide `i` in `scene`.
+#[must_use]
+pub fn focus_of(scene: &Scene, i: u32) -> Focus {
+    let partner = rnatwine_run::scene::pair_partner(&scene.bonds, i as usize)
+        .and_then(|p| u32::try_from(p).ok());
+    let mut around = Vec::new();
+    for b in &scene.bonds {
+        if !matches!(b.kind, BondKind::Backbone | BondKind::Crossover) {
+            continue;
+        }
+        for c in std::iter::once(i).chain(partner) {
+            if b.i == c {
+                around.push(b.j);
+            } else if b.j == c {
+                around.push(b.i);
+            }
+        }
+    }
+    around.sort_unstable();
+    around.dedup();
+    around.retain(|&k| k != i && Some(k) != partner);
+    Focus { selected: i, partner, around }
+}
+
+/// Luminance below which a color is left as it is by [`deepened`], linear.
+const DEEPEN_FROM: f32 = 0.15;
+/// Luminance from which a color is deepened by the whole share, linear.
+const DEEPEN_TO: f32 = 0.85;
+
+/// `c` for a light ground: it loses up to `deepen` of its brightness, in proportion to how
+/// pale it is. Pale grays, straw and the selection's gold then hold against paper, while the
+/// saturated colors at the ends of the ramps keep their strength (a flat gain would mute
+/// them along with the grays).
+#[must_use]
+pub fn deepened(c: Rgb, deepen: f32) -> Rgb {
+    if deepen <= 0.0 {
+        return c;
+    }
+    let l = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    let t = ((l - DEEPEN_FROM) / (DEEPEN_TO - DEEPEN_FROM)).clamp(0.0, 1.0);
+    scale(c, 1.0 - deepen * t * t * (3.0 - 2.0 * t))
+}
+
+/// `c` faded `share` of the way toward `ground`.
+fn faded(c: Rgb, ground: Rgb, share: f32) -> Rgb {
+    [0, 1, 2].map(|k| c[k] + (ground[k] - c[k]) * share)
+}
 
 /// Radius of a clash marker sphere, nm. Large enough to be unmistakable at the
 /// zoom level where a whole design fits the viewport.
@@ -119,11 +274,14 @@ pub fn build_displaced(scene: &Scene, opts: &ViewOptions, offsets: Option<&[Vec3
     let at = |i: usize| offsets.map_or(scene.pos[i], |o| add(scene.pos[i], o[i]));
     let mut data = DrawData::default();
     let cap = opts.strain_cap.unwrap_or_else(|| scene.strain_cap());
-    let cols = scene.colours(opts.colour_mode, cap);
-    let select_col = colour::srgb_hex(palette::SELECT);
-    let built_col = colour::srgb_hex(palette::BUILT);
-    let clash_col = colour::srgb_hex(palette::RED);
-    let soft_col = colour::srgb_hex(palette::AMBER);
+    let cols = coarse_colours(scene, opts, cap);
+    let deep = |c: Rgb| deepened(c, opts.deepen);
+    let select_col = deep(colour::srgb_hex(palette::SELECT));
+    let partner_col = deep(colour::srgb_hex(PARTNER_HEX));
+    let built_col = deep(colour::srgb_hex(palette::BUILT));
+    let clash_col = deep(colour::srgb_hex(palette::RED));
+    let soft_col = deep(colour::srgb_hex(palette::AMBER));
+    let focus = opts.selected.filter(|&s| (s as usize) < scene.n_nt).map(|s| focus_of(scene, s));
 
     // Which nucleotides are emphasised. A KL highlight emphasises the whole
     // unit, because a KL is only meaningful as a pair of halves — showing one
@@ -138,11 +296,18 @@ pub fn build_displaced(scene: &Scene, opts: &ViewOptions, offsets: Option<&[Vec3
             }
         }
     }
-    if let Some(s) = opts.selected {
-        if (s as usize) < scene.n_nt {
-            emphasised[s as usize] = true;
+    // The selection keeps its partner and the neighbors of both at full color; it and its
+    // partner are enlarged.
+    let mut kept = emphasised.clone();
+    if let Some(f) = &focus {
+        for k in std::iter::once(f.selected).chain(f.partner).chain(f.around.iter().copied()) {
+            if (k as usize) < scene.n_nt {
+                kept[k as usize] = true;
+            }
         }
+        emphasised[f.selected as usize] = true;
     }
+    let partner = focus.as_ref().and_then(|f| f.partner).filter(|&p| (p as usize) < scene.n_nt);
 
     // Dimming applies only while something is highlighted and affects colour only;
     // geometry, radii and pick ids are unchanged.
@@ -150,14 +315,11 @@ pub fn build_displaced(scene: &Scene, opts: &ViewOptions, offsets: Option<&[Vec3
         opts.dim_unhighlighted && (opts.selected.is_some() || opts.highlight_kl.is_some());
     let bg = opts.ground;
     let dim = |c: Rgb, keep: bool| -> Rgb {
+        let c = deep(c);
         if !dimming || keep {
             return c;
         }
-        [
-            c[0] + (bg[0] - c[0]) * DIM_FACTOR,
-            c[1] + (bg[1] - c[1]) * DIM_FACTOR,
-            c[2] + (bg[2] - c[2]) * DIM_FACTOR,
-        ]
+        faded(c, bg, DIM_FACTOR)
     };
 
     // ── the built overlay, drawn first so it sits behind ─────────────────────
@@ -211,19 +373,26 @@ pub fn build_displaced(scene: &Scene, opts: &ViewOptions, offsets: Option<&[Vec3
             None => (cols[i], cols[j]),
             Some(c) => (c, c),
         };
+        // The pair the selection makes with its partner is drawn as one object with it.
+        let focus_pair = focus.as_ref().is_some_and(|f| {
+            let s = f.selected;
+            f.partner.is_some_and(|p| (b.i, b.j) == (s.min(p), s.max(p)))
+        });
         // A highlighted KL brightens its own bonds, so the unit reads as one
         // object rather than as a scatter of enlarged spheres.
-        let (ca, cb) = if opts.highlight_kl.is_some() && b.kl == opts.highlight_kl {
+        let (ca, cb) = if (opts.highlight_kl.is_some() && b.kl == opts.highlight_kl) || focus_pair {
             (select_col, select_col)
         } else {
-            // A bond is kept bright when either endpoint is emphasised, so a
+            // A bond is kept bright when either endpoint is kept, so a
             // highlighted unit keeps the bonds that attach it to its context.
-            let keep = emphasised[i] || emphasised[j];
+            let keep = kept[i] || kept[j];
             (dim(ca, keep), dim(cb, keep))
         };
+        let radius =
+            if focus_pair { b.kind.radius_nm().max(FOCUS_RUNG_NM) } else { b.kind.radius_nm() };
         data.cylinders.push(CylinderInstance {
             a: at(i),
-            radius: b.kind.radius_nm(),
+            radius,
             b: at(j),
             _pad: 0.0,
             colour_a: ca,
@@ -246,21 +415,30 @@ pub fn build_displaced(scene: &Scene, opts: &ViewOptions, offsets: Option<&[Vec3
             }
         }
     }
-    let (half_a, half_b) = (colour::srgb_hex(HALF_A_HEX), colour::srgb_hex(HALF_B_HEX));
+    let (half_a, half_b) = (deep(colour::srgb_hex(HALF_A_HEX)), deep(colour::srgb_hex(HALF_B_HEX)));
 
     // ── nucleotide spheres ───────────────────────────────────────────────────
     for i in 0..scene.n_nt {
         let em = emphasised[i];
+        let is_partner = partner == Some(i as u32);
+        let radius = if em {
+            opts.sphere_radius * HIGHLIGHT_SCALE
+        } else if is_partner {
+            opts.sphere_radius * PARTNER_SCALE
+        } else {
+            opts.sphere_radius
+        };
         data.spheres.push(SphereInstance {
             centre: at(i),
-            radius: if em { opts.sphere_radius * HIGHLIGHT_SCALE } else { opts.sphere_radius },
+            radius,
             colour: if Some(i as u32) == opts.selected {
                 select_col
             } else {
                 match half_of[i] {
                     1 => half_a,
                     2 => half_b,
-                    _ => dim(cols[i], em),
+                    _ if is_partner => partner_col,
+                    _ => dim(cols[i], kept[i]),
                 }
             },
             id: i as u32,
@@ -303,23 +481,6 @@ pub fn build_displaced(scene: &Scene, opts: &ViewOptions, offsets: Option<&[Vec3
         }
     }
 
-    dimmed(data, opts.gain)
-}
-
-/// `data` at `gain` of its linear brightness.
-fn dimmed(mut data: DrawData, gain: f32) -> DrawData {
-    if gain != 1.0 {
-        let g = |c: &mut Rgb| *c = scale(*c, gain);
-        data.spheres.iter_mut().for_each(|s| g(&mut s.colour));
-        data.cylinders.iter_mut().for_each(|c| {
-            g(&mut c.colour_a);
-            g(&mut c.colour_b);
-        });
-        data.twines.iter_mut().for_each(|r| {
-            g(&mut r.colour_a);
-            g(&mut r.colour_b);
-        });
-    }
     data
 }
 
@@ -327,7 +488,7 @@ fn dimmed(mut data: DrawData, gain: f32) -> DrawData {
 /// two twines of a helix lie against each other as the strands do.
 pub const TWINE_RADIUS_NM: f32 = 0.366;
 /// Tube segments per nucleotide step.
-const TWINE_SEGMENTS: usize = 4;
+pub(crate) const TWINE_SEGMENTS: usize = 4;
 /// Radius of a base pair drawn between two twines, nm.
 const TWINE_RUNG_NM: f32 = 0.075;
 
@@ -373,17 +534,32 @@ pub(crate) fn strands(scene: &Scene) -> Vec<Vec<usize>> {
     out
 }
 
+/// Each nucleotide's plain colour: `plain`, or by copy in an assembly.
+fn plain_colours(scene: &Scene, opts: &ViewOptions, plain: Rgb) -> Vec<Rgb> {
+    (0..scene.n_nt)
+        .map(|i| {
+            let copy = opts.plain_by_copy.iter().rev().find(|(start, _)| *start <= i);
+            copy.map_or(plain, |c| c.1)
+        })
+        .collect()
+}
+
 /// Each nucleotide's colour in the twine style: the colour mode's, and with nothing mapped
 /// onto the strand the colour of twine, by copy in an assembly.
 pub(crate) fn twine_colours(scene: &Scene, opts: &ViewOptions) -> Vec<Rgb> {
     match opts.colour_mode {
-        ColourMode::Uniform => (0..scene.n_nt)
-            .map(|i| {
-                let copy = opts.twine_by_copy.iter().rev().find(|(start, _)| *start <= i);
-                copy.map_or(opts.twine, |c| c.1)
-            })
-            .collect(),
+        ColourMode::Uniform => plain_colours(scene, opts, opts.twine),
         mode => scene.colours(mode, opts.strain_cap.unwrap_or_else(|| scene.strain_cap())),
+    }
+}
+
+/// Each nucleotide's colour in the coarse style (and a full-atom view's residues): the colour
+/// mode's under the strain cap `cap`, and with nothing mapped onto the strand the coarse
+/// plain colour, by copy in an assembly.
+pub(crate) fn coarse_colours(scene: &Scene, opts: &ViewOptions, cap: f32) -> Vec<Rgb> {
+    match opts.colour_mode {
+        ColourMode::Uniform => plain_colours(scene, opts, opts.coarse),
+        mode => scene.colours(mode, cap),
     }
 }
 
@@ -403,8 +579,13 @@ fn turned_with(n: Vec3, from: Vec3, to: Vec3) -> Vec3 {
 
 /// The scene in the twine style: each strand one smooth tube that the GPU shades as laid twine
 /// (`twine_impostor.wgsl`), coloured along its length by the colour mode, with base pairs as
-/// thin rods and the selected nucleotide marked. Crossovers are part of the strand, so the
-/// twine runs through them. Positions take `offsets` as [`build_displaced`]'s do.
+/// thin rods. Crossovers are part of the strand, so the twine runs through them. Positions
+/// take `offsets` as [`build_displaced`]'s do.
+///
+/// A selected nucleotide is a band of the selection's gold on the twine itself, one
+/// nucleotide long, and its partner a band of [`PARTNER_HEX`] with the pair between them
+/// drawn as a gold rod; the strands fade away from them ([`TWINE_DIM_FACTOR`]) except along the
+/// neighbors of both ([`Focus`]).
 #[must_use]
 pub fn build_twine(scene: &Scene, opts: &ViewOptions, offsets: Option<&[Vec3]>) -> DrawData {
     let offsets = offsets.filter(|o| o.len() == scene.n_nt);
@@ -413,7 +594,43 @@ pub fn build_twine(scene: &Scene, opts: &ViewOptions, offsets: Option<&[Vec3]>) 
     if !opts.show_relaxed {
         return data;
     }
-    let cols = twine_colours(scene, opts);
+    let focus = opts.selected.filter(|&s| (s as usize) < scene.n_nt).map(|s| focus_of(scene, s));
+    let deep = |c: Rgb| deepened(c, opts.deepen);
+    let select_col = deep(colour::srgb_hex(palette::SELECT));
+    let partner_col = deep(colour::srgb_hex(PARTNER_HEX));
+    // A highlighted loop's members stay at full color too.
+    let kl_members: &[u32] = opts
+        .highlight_kl
+        .and_then(|k| scene.kl_units.get(k as usize))
+        .map_or(&[], |u| u.members.as_slice());
+    let dimming = opts.dim_unhighlighted && (focus.is_some() || !kl_members.is_empty());
+    let keeps = |i: usize| {
+        focus.as_ref().is_some_and(|f| f.keeps(i as u32)) || kl_members.contains(&(i as u32))
+    };
+    let tone = |c: Rgb, i: usize| {
+        let c = deep(c);
+        if dimming && !keeps(i) {
+            faded(c, opts.ground, TWINE_DIM_FACTOR)
+        } else {
+            c
+        }
+    };
+    let cols: Vec<Rgb> =
+        twine_colours(scene, opts).into_iter().enumerate().map(|(i, c)| tone(c, i)).collect();
+    // The band a segment belongs to, its color and its collar: the selection's or its
+    // partner's, by the nucleotide nearest the segment's middle.
+    let band = |chain: &[usize], k: usize| -> Option<(Rgb, f32)> {
+        let f = focus.as_ref()?;
+        let mid = (k as f32 - 0.5) / TWINE_SEGMENTS as f32;
+        let nt = *chain.get(mid.round().max(0.0) as usize)? as u32;
+        if nt == f.selected {
+            Some((select_col, TWINE_COLLAR[0]))
+        } else if Some(nt) == f.partner {
+            Some((partner_col, TWINE_COLLAR[1]))
+        } else {
+            None
+        }
+    };
     let mix = |a: Rgb, b: Rgb, t: f32| add(scale(a, 1.0 - t), scale(b, t));
 
     for chain in strands(scene) {
@@ -445,14 +662,16 @@ pub fn build_twine(scene: &Scene, opts: &ViewOptions, offsets: Option<&[Vec3]>) 
             let drawn = turned_with(n, tq, tp);
             if k > 0 {
                 s += length(sub(q[k], q[k - 1]));
+                let (colour_a, colour_b, collar) = band(&chain, k)
+                    .map_or_else(|| (colour_at(k - 1), colour_at(k), 1.0), |(c, g)| (c, c, g));
                 data.twines.push(TwineInstance {
                     a: p[k - 1],
-                    radius: TWINE_RADIUS_NM,
+                    radius: TWINE_RADIUS_NM * opts.twine_width * collar,
                     b: p[k],
                     s_a: prev.1,
-                    colour_a: colour_at(k - 1),
+                    colour_a,
                     s_b: s,
-                    colour_b: colour_at(k),
+                    colour_b,
                     _pad0: 0.0,
                     n_a: prev.0,
                     _pad1: 0.0,
@@ -461,6 +680,14 @@ pub fn build_twine(scene: &Scene, opts: &ViewOptions, offsets: Option<&[Vec3]>) 
                 });
             }
             prev = (drawn, s);
+        }
+    }
+    if opts.plain_twine {
+        // Plain tubes: each segment as its capsule, through the sphere and tube pipelines.
+        for t in std::mem::take(&mut data.twines) {
+            let (tube, ends) = t.capsule();
+            data.cylinders.push(tube);
+            data.spheres.extend(ends);
         }
     }
 
@@ -475,10 +702,19 @@ pub fn build_twine(scene: &Scene, opts: &ViewOptions, offsets: Option<&[Vec3]>) 
         if !show || i >= scene.n_nt || j >= scene.n_nt {
             continue;
         }
-        let c = b.kind.fixed_colour().unwrap_or(cols[i]);
+        let focus_pair = focus.as_ref().is_some_and(|f| {
+            f.partner.is_some_and(|p| (b.i, b.j) == (f.selected.min(p), f.selected.max(p)))
+        });
+        let (c, radius) = if focus_pair {
+            (select_col, FOCUS_RUNG_NM.max(TWINE_RUNG_NM * 1.5))
+        } else {
+            let c =
+                b.kind.fixed_colour().map_or(cols[i], |c| tone(c, if keeps(j) { j } else { i }));
+            (c, TWINE_RUNG_NM)
+        };
         data.cylinders.push(CylinderInstance {
             a: at(i),
-            radius: TWINE_RUNG_NM,
+            radius,
             b: at(j),
             _pad: 0.0,
             colour_a: c,
@@ -487,15 +723,147 @@ pub fn build_twine(scene: &Scene, opts: &ViewOptions, offsets: Option<&[Vec3]>) 
             id_b: b.j,
         });
     }
-    if let Some(i) = opts.selected.filter(|&i| (i as usize) < scene.n_nt) {
-        data.spheres.push(SphereInstance {
-            centre: at(i as usize),
-            radius: TWINE_RADIUS_NM * 1.35,
-            colour: colour::srgb_hex(palette::SELECT),
-            id: i,
-        });
+    // A selected nucleotide on no strand of two or more has no twine to band: it is marked as
+    // a bead instead.
+    if let Some(f) = &focus {
+        let on_twine = strands(scene).iter().any(|c| c.contains(&(f.selected as usize)));
+        if !on_twine {
+            data.spheres.push(SphereInstance {
+                centre: at(f.selected as usize),
+                radius: TWINE_RADIUS_NM * opts.twine_width * TWINE_COLLAR[0],
+                colour: select_col,
+                id: f.selected,
+            });
+        }
     }
-    dimmed(data, opts.gain)
+    data
+}
+
+/// What the full-atom view marks for `opts` ([`crate::atomistic::draw_atoms_focused`]): the
+/// selection and its partner in the colors the coarse view gives them, the rest of its
+/// [`Focus`] kept, everything else faded as the coarse view fades it. The atoms' own colors
+/// are not deepened on the light ground: the element colors hold on paper as they are.
+#[must_use]
+pub fn atom_focus(scene: &Scene, opts: &ViewOptions) -> crate::atomistic::AtomFocus {
+    let deep = |c: Rgb| deepened(c, opts.deepen);
+    let focus = opts.selected.filter(|&s| (s as usize) < scene.n_nt).map(|s| focus_of(scene, s));
+    let mut kept: Vec<u32> = focus.iter().flat_map(|f| f.around.iter().copied()).collect();
+    if let Some(u) = opts.highlight_kl.and_then(|k| scene.kl_units.get(k as usize)) {
+        kept.extend(&u.members);
+    }
+    kept.sort_unstable();
+    kept.dedup();
+    let dimming = opts.dim_unhighlighted && (focus.is_some() || opts.highlight_kl.is_some());
+    crate::atomistic::AtomFocus {
+        selected: focus.as_ref().map(|f| (f.selected, deep(colour::srgb_hex(palette::SELECT)))),
+        partner: focus
+            .as_ref()
+            .and_then(|f| f.partner)
+            .map(|p| (p, deep(colour::srgb_hex(PARTNER_HEX)))),
+        kept,
+        ground: opts.ground,
+        fade: if dimming { DIM_FACTOR } else { 0.0 },
+        // Element colors already hold on paper; only the marks above are deepened.
+        deepen: 0.0,
+    }
+}
+
+/// What a ray met first in a drawing: the nucleotide it belongs to, how far along the ray,
+/// and the sphere it was (`None` for a rod).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DrawnHit {
+    pub id: u32,
+    pub t: f32,
+    pub sphere: Option<usize>,
+}
+
+/// The first sphere or rod of `data` the ray from `origin` along `dir` enters, of those with a
+/// pick id: what is in front at the pointer, as drawn. Spheres are taken at least `min_sphere`
+/// and rods at least `min_rod` in radius (nm), so a thin stick or a small atom can be hit
+/// without pixel aim. A rod is its nearer end's nucleotide.
+#[must_use]
+pub fn pick_drawn(
+    data: &DrawData,
+    origin: Vec3,
+    dir: Vec3,
+    min_sphere: f32,
+    min_rod: f32,
+) -> Option<DrawnHit> {
+    let dir = normalize_or(dir, [0.0, 0.0, -1.0]);
+    let mut best: Option<DrawnHit> = None;
+    let mut offer = |h: DrawnHit| {
+        if best.is_none_or(|b| h.t < b.t) {
+            best = Some(h);
+        }
+    };
+    for (k, s) in data.spheres.iter().enumerate() {
+        if s.id == u32::MAX {
+            continue;
+        }
+        if let Some(t) = ray_sphere(origin, dir, s.centre, s.radius.max(min_sphere)) {
+            offer(DrawnHit { id: s.id, t, sphere: Some(k) });
+        }
+    }
+    for c in &data.cylinders {
+        if c.id_a == u32::MAX && c.id_b == u32::MAX {
+            continue;
+        }
+        if let Some((t, along)) = ray_capsule(origin, dir, c.a, c.b, c.radius.max(min_rod)) {
+            let id = if (along < 0.5 && c.id_a != u32::MAX) || c.id_b == u32::MAX {
+                c.id_a
+            } else {
+                c.id_b
+            };
+            offer(DrawnHit { id, t, sphere: None });
+        }
+    }
+    best
+}
+
+/// Where a ray (unit `dir`) enters a sphere; `None` on a miss or behind the origin.
+fn ray_sphere(o: Vec3, dir: Vec3, c: Vec3, r: f32) -> Option<f32> {
+    let oc = sub(o, c);
+    let b = dot(oc, dir);
+    let disc = b * b - (dot(oc, oc) - r * r);
+    if disc < 0.0 {
+        return None;
+    }
+    let sq = disc.sqrt();
+    let t = if -b - sq > 0.0 { -b - sq } else { -b + sq };
+    (t > 0.0).then_some(t)
+}
+
+/// Where a ray (unit `dir`) enters the capsule from `a` to `b` of radius `r`, and how far
+/// along it from `a` (0..1) the entry lies; `None` on a miss.
+fn ray_capsule(o: Vec3, dir: Vec3, a: Vec3, b: Vec3, r: f32) -> Option<(f32, f32)> {
+    let ba = sub(b, a);
+    let oa = sub(o, a);
+    let baba = dot(ba, ba);
+    if baba < 1e-12 {
+        return ray_sphere(o, dir, a, r).map(|t| (t, 0.0));
+    }
+    let bard = dot(ba, dir);
+    let baoa = dot(ba, oa);
+    let rdoa = dot(dir, oa);
+    let oaoa = dot(oa, oa);
+    let qa = baba - bard * bard;
+    let qb = baba * rdoa - baoa * bard;
+    let qc = baba * oaoa - baoa * baoa - r * r * baba;
+    if qa > 1e-12 {
+        let h = qb * qb - qa * qc;
+        if h >= 0.0 {
+            let t = (-qb - h.sqrt()) / qa;
+            let y = baoa + t * bard;
+            if t > 0.0 && y > 0.0 && y < baba {
+                return Some((t, y / baba));
+            }
+        }
+    }
+    // The round ends.
+    let ends = [(a, 0.0), (b, 1.0)];
+    ends.iter()
+        .filter_map(|&(c, u)| ray_sphere(o, dir, c, r).map(|t| (t, u)))
+        .min_by(|x, y| x.0.total_cmp(&y.0))
 }
 
 /// Nearest nucleotide to a world-space ray, within `tolerance` nm. Returns

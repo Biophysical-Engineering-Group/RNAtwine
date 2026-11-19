@@ -130,11 +130,16 @@ fn small_models_serial_threads_and_single_terms_stay_serial() {
 }
 
 #[test]
-fn a_thread_cap_bounds_the_workers_with_the_minimisation_s_own_thread_counted() {
+fn a_thread_cap_sets_the_budget_the_workers_and_the_minimisation_s_own_thread_share() {
     assert_eq!(workers_for(POOL_MIN_NT, 8, 18, Some(3)), 2);
     assert_eq!(workers_for(POOL_MIN_NT, 8, 18, Some(1)), 0, "one thread is the caller's own");
-    assert_eq!(workers_for(POOL_MIN_NT, 8, 18, Some(64)), POOL_WORKERS, "a cap never adds");
-    assert_eq!(workers_for(POOL_MIN_NT, 8, 4, Some(3)), 1, "half the cores still holds");
+    assert_eq!(workers_for(POOL_MIN_NT, 8, 18, Some(64)), POOL_WORKERS, "never past the pool");
+    // A budget above half the cores is the caller's to give, up to every core.
+    assert_eq!(workers_for(POOL_MIN_NT, 8, 4, Some(3)), 2, "above half of four cores");
+    assert_eq!(workers_for(POOL_MIN_NT, 8, 4, Some(64)), 3, "at most every core");
+    assert_eq!(thread_budget(18, None), 9, "half the cores by default");
+    assert_eq!((thread_budget(18, Some(16)), thread_budget(4, Some(64))), (16, 4));
+    assert_eq!((thread_budget(1, None), thread_budget(18, Some(0))), (1, 1));
     let _g = CAP_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     set_thread_cap(5);
     assert_eq!(thread_cap(), Some(5));

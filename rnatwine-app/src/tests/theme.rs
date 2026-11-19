@@ -90,3 +90,29 @@ fn the_installed_styles_draw_every_kind_of_text_readably() {
         assert_eq!(v.panel_fill, p.panel);
     }
 }
+
+#[test]
+fn the_default_view_light_is_the_light_the_view_has_always_had() {
+    use crate::render::{Uniforms, LIGHT_DIR};
+    let u = Uniforms::new(
+        &rnatwine_run::math::Mat4::identity(),
+        &rnatwine_run::math::Mat4::identity(),
+        8.0,
+        8.0,
+    );
+    for dark in [true, false] {
+        let lit = ViewLight::default().apply(u, dark);
+        assert_eq!(lit.params, lit_old(u, dark).params);
+        let n = LIGHT_DIR.iter().map(|v| v * v).sum::<f32>().sqrt();
+        for k in 0..3 {
+            assert!((lit.light_dir[k] - LIGHT_DIR[k] / n).abs() < 1e-6, "{k}");
+        }
+    }
+    fn lit_old(u: Uniforms, dark: bool) -> Uniforms {
+        lit(u, for_dark(dark))
+    }
+    // Overhead light: straight down the view's y axis.
+    let top = ViewLight { azimuth_deg: 90.0, elevation_deg: 0.0, ..ViewLight::default() };
+    let d = top.dir();
+    assert!(d[0].abs() < 1e-6 && (d[1] - 1.0).abs() < 1e-6 && d[2].abs() < 1e-6);
+}

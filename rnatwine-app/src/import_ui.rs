@@ -78,19 +78,19 @@ impl PyfurnaceJsonButton {
         self.show_last(ui);
     }
 
-    /// The relaxed design's coordinates in a pyFuRNAce `.json`: an import drawn as
+    /// A relaxed run's coordinates in a pyFuRNAce `.json`: an import drawn as
     /// [`Self::show`] draws it, a pyFuRNAce design in its own drawing. Not for an assembly,
     /// whose relax holds several copies.
     pub fn show_relaxed(
         &mut self,
         ui: &mut egui::Ui,
-        solved: &rnatwine_run::session::Solved,
+        run: rnatwine_run::session::RunParts<'_>,
         python: Option<&Path>,
     ) {
         self.poll(ui);
-        let dat = &solved.files.dat;
-        let frame = &solved.case.copy_frame;
-        let copies = if frame.com.is_empty() { 1 } else { solved.pos.len() / frame.com.len() };
+        let dat = &run.files.dat;
+        let frame = &run.case.copy_frame;
+        let copies = if frame.com.is_empty() { 1 } else { run.pos.len() / frame.com.len() };
         let why_not = if copies > 1 {
             Some(format!("an assembly of {copies} copies: a blueprint is of one design"))
         } else if blueprint::manifest_path(dat).is_none() && !dat.with_extension("json").is_file() {
@@ -119,12 +119,12 @@ impl PyfurnaceJsonButton {
                     let tmp = std::env::temp_dir().join(format!(
                         "rnatwine-relaxed-{}-{}",
                         std::process::id(),
-                        solved.files.name
+                        run.files.name
                     ));
-                    let coords = tmp.join(format!("{}.dat", solved.files.name));
+                    let coords = tmp.join(format!("{}.dat", run.files.name));
                     let wrote = std::fs::create_dir_all(&tmp)
                         .map_err(anyhow::Error::from)
-                        .and_then(|()| rnatwine_run::session::write_relaxed_dat(solved, &coords));
+                        .and_then(|()| rnatwine_run::session::write_relaxed_dat_of(run, &coords));
                     match wrote {
                         Ok(_) => self.start(python, dat, Some(coords), out, Some(tmp)),
                         Err(e) => {

@@ -15,6 +15,8 @@ fn a_folder_written_is_a_folder_read_back() {
         last_folder: Some(PathBuf::from("/home/someone/rna/my_designs")),
         last_design: Some("my_design".into()),
         pyfurnace_python: Some(PathBuf::from("/opt/conda/envs/pyfurnace/bin/python")),
+        cpu_cores: Some(12),
+        plain_twine: true,
     };
     assert!(want.save_to(&p));
     assert_eq!(Prefs::load_from(&p), want);
@@ -61,6 +63,8 @@ fn a_path_with_a_quote_or_backslash_survives_the_round_trip() {
         last_folder: Some(PathBuf::from(r#"/tmp/we"ird\path"#)),
         last_design: Some(r#"a"b"#.into()),
         pyfurnace_python: None,
+        cpu_cores: None,
+        plain_twine: false,
     };
     assert!(want.save_to(&p));
     assert_eq!(Prefs::load_from(&p), want);
@@ -97,7 +101,7 @@ fn a_file_from_before_the_python_field_still_reads() {
         .unwrap();
     let got = Prefs::load_from(&p);
     assert_eq!(got.last_design.as_deref(), Some("tile"));
-    assert_eq!(got.pyfurnace_python, None);
+    assert_eq!((got.pyfurnace_python, got.cpu_cores), (None, None));
     std::fs::remove_dir_all(&d).ok();
 }
 
@@ -112,4 +116,15 @@ fn the_library_is_found_above_a_bundle_and_only_beside_its_figure_list() {
     assert_eq!(library_above(&exe_dir), Some(root.join("library/designs")));
     assert_eq!(library_above(&root), Some(root.join("library/designs")));
     std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_core_count_that_is_not_a_count_reads_as_the_default() {
+    let d = scratch("cores");
+    let p = d.join("prefs.json");
+    for (text, want) in [("12", Some(12)), ("0", None), ("lots", None), ("", None)] {
+        std::fs::write(&p, format!("{{\n  \"cpu_cores\": \"{text}\"\n}}\n")).unwrap();
+        assert_eq!(Prefs::load_from(&p).cpu_cores, want, "{text:?}");
+    }
+    std::fs::remove_dir_all(&d).ok();
 }

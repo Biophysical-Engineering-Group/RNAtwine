@@ -17,7 +17,6 @@ use egui::{Color32, TextureId, ThemePreference};
 use super::{InspectPage, RnatwineApp, Step};
 use crate::raster;
 use crate::render::Uniforms;
-use rnatwine_run::colour;
 
 /// A texture egui has handed out: the font atlas, mostly.
 struct Texture {
@@ -175,8 +174,13 @@ impl Shell {
         loop {
             self.frame();
             let a = &self.app;
-            let busy = a.job.is_some() || a.atomistic_job.is_some() || a.drawing.is_some();
-            if !busy && a.flex_job.is_none() && !a.adjust.busy() {
+            let busy = a.job.is_some()
+                || a.atomistic_job.is_some()
+                || a.drawing.is_some()
+                || a.runs.busy();
+            let comparing =
+                a.reference_open.is_some() || a.exp_ref.as_ref().is_some_and(|c| c.job.is_some());
+            if !busy && a.flex_job.is_none() && !a.adjust.busy() && !comparing {
                 break;
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -216,14 +220,17 @@ impl Shell {
         let Some(l) = &self.app.loaded else { return };
         let cam = &self.app.camera;
         let proj = cam.projection(rect.aspect_ratio(), l.scene.bounds.radius());
-        let u = Uniforms::new(&cam.view(), &proj, rect.width(), rect.height());
+        let dark = self.ctx.global_style().visuals.dark_mode;
+        let u = self
+            .app
+            .view_light
+            .apply(Uniforms::new(&cam.view(), &proj, rect.width(), rect.height()), dark);
         let px = |x: f32| (x * self.ppp).round().max(0.0) as usize;
         let (x0, y0, w, h) = (px(rect.min.x), px(rect.min.y), px(rect.width()), px(rect.height()));
         if w == 0 || h == 0 || x0 >= c.w || y0 >= c.h {
             return;
         }
-        let under = c.rgb[y0 * c.w + x0].map(|x| (x * 255.0).round() as u32);
-        let bg = colour::srgb_hex((under[0] << 16) | (under[1] << 8) | under[2]);
+        let bg = c.rgb[y0 * c.w + x0];
         let img = raster::render(&self.app.draw, &u, w as u32, h as u32, bg);
         for y in y0.max(clip[1])..(y0 + h).min(clip[3]) {
             for x in x0.max(clip[0])..(x0 + w).min(clip[2]) {
@@ -297,9 +304,24 @@ pub fn pages(library: &Path, design: &str, out: &Path, size: [f32; 2], ppp: f32)
         s.shot(&out.join(format!("7_export_{word}.png")))?;
         s.app.view_options = true;
         s.shot(&out.join(format!("8_view_options_{word}.png")))?;
-        (s.app.view_options, s.app.about) = (false, true);
+        (s.app.view_options, s.app.camera_dialog) = (false, true);
+        s.shot(&out.join(format!("8_camera_{word}.png")))?;
+        (s.app.camera_dialog, s.app.about) = (false, true);
         s.shot(&out.join(format!("9_about_{word}.png")))?;
         s.app.about = false;
+        // The lamp moved low on the left, the fill down and the rim and outline up.
+        s.app.camera_dialog = true;
+        let mut lamp = crate::theme::ViewLight {
+            azimuth_deg: 165.0,
+            elevation_deg: 25.0,
+            ..Default::default()
+        };
+        (lamp.dark.ambient, lamp.dark.rim) = (0.16, 0.45);
+        (lamp.light.ambient, lamp.light.edge) = (0.34, 0.85);
+        s.app.view_light = lamp;
+        s.shot(&out.join(format!("8_camera_lamp_{word}.png")))?;
+        s.app.view_light = crate::theme::ViewLight::default();
+        s.app.camera_dialog = false;
     }
     s.app.step = Step::Inspect;
     // Every colour mode of the view, then the idle motion, on the relaxed design.
@@ -307,7 +329,7 @@ pub fn pages(library: &Path, design: &str, out: &Path, size: [f32; 2], ppp: f32)
     for (k, m) in super::COLOUR_MENU.into_iter().enumerate() {
         s.app.view.colour_mode = m;
         s.app.draw_state.mark_dirty();
-        s.shot(&out.join(format!("10_colour_{k}.png")))?;
+        s.shot(&out.join(format!("10_color_{k}.png")))?;
     }
     let Some(f) = s.app.flex_now() else {
         anyhow::bail!("no flexibility: {:?}", s.app.flex.as_ref().map(|f| f.1.as_ref().err()))
@@ -341,6 +363,40 @@ pub fn pages(library: &Path, design: &str, out: &Path, size: [f32; 2], ppp: f32)
         .fold(0.0, f32::max);
     println!("breathing: largest offset in the frame drawn {peak:.3} nm");
     s.app.breathing = false;
+    // The comparison with a reference, when one is named: drawn over the model, then as colors.
+    if let Some(p) = std::env::var_os("RNATWINE_SHOT_REFERENCE").map(std::path::PathBuf::from) {
+        let r = rnatwine_run::experiment::Reference::read(&p)?;
+        let design = s.app.files.as_ref().map(|f| f.name.clone()).unwrap_or_default();
+        s.app.exp_ref = Some(super::RefCompare {
+            label: super::file_label(&p),
+            run: None,
+            design,
+            reference: std::sync::Arc::new(r),
+            enclose: rnatwine_run::experiment::ENCLOSE_DEFAULT,
+            result: None,
+            job: None,
+            overlay: true,
+        });
+        s.app.inspect = InspectPage::Experiment;
+        s.app.view.colour_mode = rnatwine_run::scene::ColourMode::Uniform;
+        s.app.draw_state.mark_dirty();
+        s.settle();
+        if let Some(c) = &s.app.exp_ref {
+            if let Some((_, _, r)) = &c.result {
+                match r {
+                    Ok(r) => println!("compare: {}", r.lines().join(" | ")),
+                    Err(e) => println!("compare failed: {e}"),
+                }
+            }
+        }
+        s.shot(&out.join("14_compare_overlay.png"))?;
+        s.app.view.colour_mode = rnatwine_run::scene::ColourMode::Reference;
+        s.app.draw_state.mark_dirty();
+        s.shot(&out.join("14_compare_colors.png"))?;
+        s.app.view.colour_mode = rnatwine_run::scene::ColourMode::Displacement;
+        s.app.exp_ref = None;
+        s.app.draw_state.mark_dirty();
+    }
     // The loop handles at rest, under the pointer and pinned; then the twine style.
     for (theme, word) in themes {
         s.ctx.set_theme(theme);
@@ -376,6 +432,15 @@ pub fn pages(library: &Path, design: &str, out: &Path, size: [f32; 2], ppp: f32)
         s.app.representation = super::Representation::Twine;
         s.app.draw_state.mark_dirty();
         s.shot(&out.join(format!("15_twine_{word}.png")))?;
+        // The twine's options, then its tube style.
+        s.app.view_options = true;
+        s.shot(&out.join(format!("15_twine_options_{word}.png")))?;
+        s.app.view.plain_twine = true;
+        s.app.draw_state.mark_dirty();
+        s.shot(&out.join(format!("15_twine_tube_{word}.png")))?;
+        s.app.view.plain_twine = false;
+        s.app.view_options = false;
+        s.app.draw_state.mark_dirty();
         println!(
             "{word}: {} handles; twine style {} segments, {} rods",
             spots.len(),
@@ -399,6 +464,44 @@ pub fn pages(library: &Path, design: &str, out: &Path, size: [f32; 2], ppp: f32)
     s.app.start_atomistic(super::AtomisticIntent::Export(pdb));
     s.settle();
     println!("{}", s.app.status);
+    // A paired nucleotide near the middle of the view under the pointer, then clicked, in
+    // each style, with its card; the full-atom view uses the atoms the export just built.
+    s.app.step = Step::Inspect;
+    for (theme, word) in themes {
+        s.ctx.set_theme(theme);
+        for (rep, name) in [
+            (super::Representation::Coarse, "coarse"),
+            (super::Representation::Twine, "twine"),
+            (super::Representation::Atomistic, "atom"),
+        ] {
+            s.app.representation = rep;
+            s.app.select_nt(None, None);
+            s.settle();
+            let Some((nt, at)) = front_paired(&s.app) else {
+                println!("pick ({name}, {word}): no paired nucleotide in front near the middle");
+                continue;
+            };
+            s.events.push(egui::Event::PointerMoved(at));
+            s.shot(&out.join(format!("19_hover_{name}_{word}.png")))?;
+            for pressed in [true, false] {
+                s.events.push(egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::default(),
+                });
+                s.frame();
+            }
+            s.events.push(egui::Event::PointerGone);
+            s.shot(&out.join(format!("20_picked_{name}_{word}.png")))?;
+            println!("pick ({name}, {word}): aimed at nt {nt}, selected {:?}", s.app.selection);
+            if let Some(r) = s.app.nt_report.as_ref().filter(|_| word == "dark") {
+                println!("  {r:?}");
+            }
+        }
+    }
+    s.app.select_nt(None, None);
+    s.app.representation = super::Representation::Coarse;
     // A relax in progress, two seconds in: the bar, its stage and the ring turning.
     for (theme, word) in themes {
         s.ctx.set_theme(theme);
@@ -410,14 +513,191 @@ pub fn pages(library: &Path, design: &str, out: &Path, size: [f32; 2], ppp: f32)
             std::thread::sleep(Duration::from_millis(50));
             prims = s.frame();
         }
-        println!("relaxing ({word}): stage {:?}, gauge {:.2}", s.app.gauge.0, s.app.gauge.2);
+        println!(
+            "relaxing ({word}): stage {:?}, gauge {:.2}, run {:.2}",
+            s.app.gauge.0, s.app.gauge.2, s.app.gauge.3
+        );
         let img = s.paint(&prims);
         let path = out.join(format!("18_relaxing_{word}.png"));
         crate::offscreen::write_png(&path, &img.rgba, img.width, img.height)?;
         s.settle();
     }
+    compare_runs(&mut s, out)?;
     s.ctx.set_theme(ThemePreference::Dark);
     Ok(())
+}
+
+/// Compare with another run of this session: a relax at twice the curl scale against the first
+/// run, drawn over it and as colors; then the first run put on screen, compared in its turn.
+fn compare_runs(s: &mut Shell, out: &Path) -> Result<()> {
+    let say = |s: &Shell, what: &str| match s.app.exp_ref.as_ref().and_then(|c| c.result.as_ref()) {
+        Some((run, _, Ok(r))) => {
+            println!("compare {what}: model run #{run}: {}", r.lines().join(" | "))
+        }
+        Some((run, _, Err(e))) => println!("compare {what}: model run #{run} failed: {e}"),
+        None => println!("compare {what}: no result"),
+    };
+    let Some(first) = s.app.history.entries().first().map(|e| e.id) else {
+        anyhow::bail!("no run to compare with");
+    };
+    let curl = s.app.flags.curl_scale;
+    s.app.flags.curl_scale = 2.0 * curl;
+    s.app.start_relax();
+    s.settle();
+    s.app.flags.curl_scale = curl;
+    let Some(now) = s.app.compared_run() else { anyhow::bail!("no relaxed run on screen") };
+    println!("{}", s.app.status);
+    s.app.step = Step::Inspect;
+    s.app.inspect = InspectPage::Experiment;
+    s.app.view.colour_mode = rnatwine_run::scene::ColourMode::Uniform;
+    s.app.compare_with_run(first);
+    s.settle();
+    say(s, &format!("run #{now} vs run #{first}"));
+    println!("overlay at first: {}", s.app.exp_ref.as_ref().is_some_and(|c| c.overlay));
+    if let Some(c) = s.app.exp_ref.as_mut() {
+        c.overlay = true;
+    }
+    for (theme, word) in [(ThemePreference::Dark, "dark"), (ThemePreference::Light, "light")] {
+        s.ctx.set_theme(theme);
+        s.shot(&out.join(format!("21_compare_run_{word}.png")))?;
+    }
+    s.ctx.set_theme(ThemePreference::Dark);
+    // The colors with the trace off, as a run is first shown: it lies over the model.
+    if let Some(c) = s.app.exp_ref.as_mut() {
+        c.overlay = false;
+    }
+    s.app.view.colour_mode = rnatwine_run::scene::ColourMode::Reference;
+    s.app.draw_state.mark_dirty();
+    s.shot(&out.join("21_compare_run_colors.png"))?;
+    println!("caption: {}", s.app.reference_caption());
+    // The first run on screen: the comparison follows it, against itself and then the other.
+    s.app.show_run(first);
+    s.settle();
+    say(s, &format!("run #{first} vs run #{first}"));
+    s.app.compare_with_run(now);
+    s.settle();
+    say(s, &format!("run #{first} vs run #{now}"));
+    s.shot(&out.join("21_compare_run_swapped.png"))?;
+    s.app.view.colour_mode = rnatwine_run::scene::ColourMode::Displacement;
+    s.app.exp_ref = None;
+    s.app.draw_state.mark_dirty();
+    Ok(())
+}
+
+/// The Open page, then the Export page with three runs of `design` (opened from `library`)
+/// relaxed under different stiffnesses: the latest on screen, then an earlier one on its own
+/// restored model; then a saved run opened from its run file, here and in a new session. Each
+/// run's relaxed .dat is written as the latest, and the earlier run's again from its restored
+/// model; the two are compared.
+///
+/// # Errors
+/// When the design does not open or relax, or a picture or file cannot be written.
+pub fn runs(library: &Path, design: &str, out: &Path, size: [f32; 2], ppp: f32) -> Result<()> {
+    use rnatwine_core::config::Flags;
+    use rnatwine_run::open::run_file_name;
+    let themes = [(ThemePreference::Dark, "dark"), (ThemePreference::Light, "light")];
+    let mut s = Shell::new(size, ppp);
+    s.app.scan_folder(library, false);
+    s.app.adopt_from_browser(design);
+    s.settle();
+    ensure!(s.app.loaded.is_some(), "{design} did not open: {}", s.app.status);
+    s.app.step = Step::Open;
+    for (theme, word) in themes {
+        s.ctx.set_theme(theme);
+        s.shot(&out.join(format!("runs_1_open_{word}.png")))?;
+    }
+    s.ctx.set_theme(ThemePreference::Dark);
+    let adopted = Flags::adopted();
+    let arms = [
+        adopted.clone(),
+        Flags { k_stack_scale: 0.5 * adopted.k_stack_scale, ..adopted.clone() },
+        Flags { curl_scale: 0.5 * adopted.curl_scale, ..adopted.clone() },
+    ];
+    let dat = |s: &Shell, name: String| -> Result<Vec<u8>> {
+        let p = out.join(name);
+        let run = s.app.export_parts().ok_or_else(|| anyhow::anyhow!("no run to export"))?;
+        rnatwine_run::session::write_relaxed_dat_of(run, &p)?;
+        Ok(std::fs::read(p)?)
+    };
+    let mut latest = Vec::new();
+    for (k, f) in arms.into_iter().enumerate() {
+        s.app.flags = f;
+        s.app.start_relax();
+        s.settle();
+        let Some(e) = s.app.history.latest().filter(|_| s.app.history.len() == k + 1) else {
+            anyhow::bail!("{design} did not relax: {}", s.app.status);
+        };
+        let r = &e.report;
+        println!(
+            "run #{}: {}; E {:.6}, {}, {} hard clash(es), loops formed {}/{}",
+            e.id,
+            e.arm,
+            r.energy_final,
+            r.termination_label(),
+            r.n_clashes_045,
+            r.kl_formed_n(),
+            r.kl_total()
+        );
+        latest.push((e.id, dat(&s, format!("check_run{}_latest.dat", e.id))?));
+    }
+    s.app.flags = adopted;
+    let (first, earlier) = (latest[0].0, latest[1].0);
+    s.app
+        .save_run_to(first, &out.join(run_file_name(design, first)))
+        .map_err(anyhow::Error::msg)?;
+    s.app.step = Step::Export;
+    for (theme, word) in themes {
+        s.ctx.set_theme(theme);
+        s.shot(&out.join(format!("runs_2_export_latest_{word}.png")))?;
+    }
+    // An earlier run on screen: shown, and exported, on its own restored model.
+    s.app.show_run(earlier);
+    s.settle();
+    println!("{}", s.app.status);
+    for (theme, word) in themes {
+        s.ctx.set_theme(theme);
+        s.shot(&out.join(format!("runs_3_export_earlier_{word}.png")))?;
+    }
+    let again = dat(&s, format!("check_run{earlier}_earlier.dat"))?;
+    println!(
+        "run #{earlier}'s relaxed .dat from its restored model is byte-identical to the one \
+         written when it was the latest: {}",
+        again == latest[1].1
+    );
+    // A saved run opened from its run file: in this session, then in a new one.
+    let file = out.join(run_file_name(design, earlier));
+    s.app.save_run_to(earlier, &file).map_err(anyhow::Error::msg)?;
+    let t0 = std::time::Instant::now();
+    s.app.open_path(&file);
+    s.settle();
+    println!("this session ({:.1} s): {}", t0.elapsed().as_secs_f64(), s.app.status);
+    s.ctx.set_theme(ThemePreference::Dark);
+    s.app.step = Step::Export;
+    s.shot(&out.join("runs_4_export_opened_dark.png"))?;
+    let mut fresh = Shell::new(size, ppp);
+    let t0 = std::time::Instant::now();
+    fresh.app.open_path(&file);
+    fresh.settle();
+    println!("new session ({:.1} s): {}", t0.elapsed().as_secs_f64(), fresh.app.status);
+    fresh.app.step = Step::Export;
+    fresh.shot(&out.join("runs_5_opened_new_session_dark.png"))?;
+    Ok(())
+}
+
+/// A paired nucleotide that a click at its drawn center picks, nearest the middle of the view,
+/// and where that is, points; never under a loop handle, where a click pins the loop.
+pub(crate) fn front_paired(app: &RnatwineApp) -> Option<(u32, egui::Pos2)> {
+    let l = app.loaded.as_ref()?;
+    let rect = app.view_rect;
+    let n = u32::try_from(l.scene.n_nt).ok()?;
+    (0..n)
+        .filter(|&i| rnatwine_run::scene::pair_partner(&l.scene.bonds, i as usize).is_some())
+        .filter_map(|i| {
+            let (at, _) = app.on_screen(app.drawn_at(i)?, 0.1, rect)?;
+            let clear = crate::handles::under(&app.handle_spots, at).is_none();
+            (clear && app.pick_at(at, rect)?.0 == i).then_some((i, at))
+        })
+        .min_by(|a, b| a.1.distance(rect.center()).total_cmp(&b.1.distance(rect.center())))
 }
 
 #[cfg(test)]

@@ -300,6 +300,32 @@ neighbouring copies; a two-copy ring joins each site both ways, so there the two
 one join list). The app keeps
 that direction, though it has no control to set it.
 
+### The closing order of clasps
+
+A clasp is a loop with role close that the drawing leaves open: its halves more than
+`DRAWN_OPEN_NM` (2 nm) apart, so the relax must pull it shut. Several clasps sealing one seam,
+like a triangle's three corner loops drawn 150 nm open side by side, close in the same solves by
+default (`kl_close_order = "together"`), and two can wind around each other on the way.
+`kl_close_order = "driver_first"` closes them one at a time (`kl_close.rs`,
+`session::close_in_order`). With the clasps in order (`kl_close_keys` first, in its order, then
+the rest nearest first, ties in the design's order), one solve per clasp but the last runs
+before the usual solves: the first with only the driver closing, the clasps still to come given
+the role open for that solve, and each next adding one. Each stage starts where the one before
+ended and is gated where it starts, so a seated clasp is caged whole and the newly closing one
+is held to its rungs; stages after the first are warm starts, without the domain-bend drive,
+capped at `FOLLOWER_MAXITER` (20,000) iterations and without stall kicks. The usual solves then
+run from the last stage's result with every loop in its own role, so the final model, the
+energy function and `score` are those of a `together` run: the schedule only, as for the phase
+gate. A clasp counts as seated when its register is formed, or when its mean rung is within
+`SEATED_GAP_TOL_ANG` (1.5 Å) of its target; a driver not seated after its stage sets the stages
+aside, and the usual solves start from the run's start with every clasp closing together. A
+clasp the run's start has already closed is not ordered, so a relax from its own result takes
+no stage, and with fewer than two clasps the order is inert. Joins between copies are never
+clasps. The `kl close order` report lines give the order and, per stage, the stage's energy (of
+its own model, never comparable to the final one), termination, iterations and time, and the
+added loop's gap against its target and its register; the record is on the result
+(`Solved::kl_close`) and is not stored in the run file.
+
 ## Joins through a loop that closes on its own tile
 
 A kissing loop that the tile closes on itself can still join copies: two copies swap

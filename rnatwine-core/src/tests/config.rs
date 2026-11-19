@@ -158,10 +158,10 @@ fn a_constant_that_agrees_passes_and_one_that_would_change_behaviour_raises() {
 
 #[test]
 fn the_in_scope_flag_count_matches_the_contract() {
-    // 45 flags in scope (41 and the four R14 ones) and 45 names refused as out of
-    // scope; the removed flags are fixed values, not flags, and no name is in two of the four
-    // tables.
-    assert_eq!(FLAGS.len() + OUT_OF_SCOPE_FLAGS.len(), 90);
+    // 47 flags in scope (41, the four R14 ones and the two of the clasps' closing order) and
+    // 45 names refused as out of scope; the removed flags are fixed values, not flags, and no
+    // name is in two of the four tables.
+    assert_eq!(FLAGS.len() + OUT_OF_SCOPE_FLAGS.len(), 92);
     assert_eq!(REMOVED_FLAGS.len(), 92);
     let mut seen = std::collections::BTreeSet::new();
     let names = FLAGS
@@ -230,7 +230,7 @@ fn no_field_of_flags_is_missing_from_the_table() {
         FLAGS.len(),
         fields.len()
     );
-    assert_eq!(fields.len(), 45, "the in-scope flag count moved");
+    assert_eq!(fields.len(), 47, "the in-scope flag count moved");
 }
 
 #[test]
@@ -270,6 +270,14 @@ fn every_table_entry_reads_and_writes_the_field_its_name_points_at() {
             FlagValue::Text(t) if s.name == "clasp_isomer_other" => {
                 assert_eq!(t, "", "every clasp closes as drawn by default");
                 FlagValue::Text("1".to_string())
+            }
+            FlagValue::Text(t) if s.name == "kl_close_order" => {
+                assert_eq!(t, "together", "clasps close together by default");
+                FlagValue::Text("driver_first".to_string())
+            }
+            FlagValue::Text(t) if s.name == "kl_close_keys" => {
+                assert_eq!(t, "", "no order is named by default");
+                FlagValue::Text("1,2".to_string())
             }
             FlagValue::Text(t) if s.name == "kl_family" => {
                 assert_eq!(t, "", "no family is declared by default");
@@ -311,7 +319,7 @@ fn every_in_scope_flag_appears_in_the_rendered_table() {
     // A field added to `Flags` but forgotten in `to_toml_table` would make
     // saved runs silently drop it.
     let t = Flags::adopted().to_toml_table();
-    assert_eq!(t.len(), 45, "rendered {} keys; all 45 flags render unconditionally", t.len());
+    assert_eq!(t.len(), 47, "rendered {} keys; all 47 flags render unconditionally", t.len());
 }
 
 #[test]
@@ -641,4 +649,18 @@ fn the_r14_flags_are_written_and_read_back_at_the_adopted_values() {
     assert!(Flags { twist_complement_k: -1.0, ..f.clone() }.check_combinations().is_err());
     assert!(Flags { twist_scale: 0.0, ..f.clone() }.check_combinations().is_err());
     assert!(Flags { twist_scale: 0.0, twist_complement_k: 0.0, ..f }.check_combinations().is_ok());
+}
+
+#[test]
+fn a_closing_order_is_named_only_for_driver_first() {
+    let keys = Flags { kl_close_keys: "1,2,3".into(), ..Flags::adopted() };
+    let e = keys.check_combinations().unwrap_err().to_string();
+    assert!(e.contains("driver_first"), "{e}");
+    let driver = Flags { kl_close_order: KlCloseOrder::DriverFirst, ..keys };
+    assert!(driver.check_combinations().is_ok());
+    assert_eq!(Flags::adopted().kl_close_order, KlCloseOrder::Together);
+    assert!(KlCloseOrder::parse("zipper").is_err());
+    for n in KlCloseOrder::NAMES {
+        assert_eq!(KlCloseOrder::parse(n).unwrap().as_str(), n);
+    }
 }

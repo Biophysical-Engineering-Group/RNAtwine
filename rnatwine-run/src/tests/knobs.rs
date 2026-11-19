@@ -37,10 +37,10 @@ fn every_in_scope_flag_is_either_a_knob_or_named_as_not_one() {
 #[test]
 fn the_knob_count_is_the_number_this_track_reports() {
     // Reported in the CLI's structured output; must change with the count.
-    assert_eq!(knobs().len(), 41, "the editable-knob count moved");
-    // quick_start (set by the Adjust tab), xo_final (set by xo_stage), and the two per-loop
-    // texts clasp_isomer_other and kl_family.
-    assert_eq!(NOT_KNOBS.len(), 4);
+    assert_eq!(knobs().len(), 42, "the editable-knob count moved");
+    // quick_start (set by the Adjust tab), xo_final (set by xo_stage), and the three per-loop
+    // texts clasp_isomer_other, kl_family and kl_close_keys.
+    assert_eq!(NOT_KNOBS.len(), 5);
 }
 
 #[test]

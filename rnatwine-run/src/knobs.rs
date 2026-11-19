@@ -246,6 +246,9 @@ pub const CROSSOVER_UNITS: &[&str] = &rnatwine_core::config::CrossoverUnit::NAME
 /// Which assemblies solve their junction states.
 pub const JUNCTION_STATES: &[&str] = &rnatwine_core::config::JunctionStates::NAMES;
 
+/// The closing orders of a tile's clasps.
+pub const KL_CLOSE_ORDERS: &[&str] = &rnatwine_core::config::KlCloseOrder::NAMES;
+
 /// The five KL template families, in the order the panel offers them.
 ///
 /// `motif` is the default; it and the `deposited*` entries need no reference file. Every
@@ -566,6 +569,15 @@ pub fn knobs() -> Vec<Knob> {
             changes_the_case: true,
         },
         Knob {
+            spec: spec("kl_close_order"),
+            group: G::KlRegisterPose,
+            kind: Kind::Choice(KL_CLOSE_ORDERS),
+            unit: "",
+            provenance: P::CodeDefault,
+            // The schedule only: the case each solve builds is the run's.
+            changes_the_case: false,
+        },
+        Knob {
             spec: spec("assembly_junction_states"),
             group: G::Assembly,
             kind: Kind::Choice(JUNCTION_STATES),
@@ -638,7 +650,12 @@ pub fn knobs() -> Vec<Knob> {
 /// `Flags` fields that are deliberately not knobs, with the reason. Paired with
 /// [`knobs`] this accounts for every field, which is what the accounting test
 /// checks.
-pub const NOT_KNOBS: [(&str, &str); 4] = [
+pub const NOT_KNOBS: [(&str, &str); 5] = [
+    (
+        "kl_close_keys",
+        "a per-loop order naming loop keys, which a single text field would let the user \
+         misspell; set in a config's [flags] block or with --set",
+    ),
     (
         "clasp_isomer_other",
         "a per-loop choice naming loop keys, which a single text field would let the user \

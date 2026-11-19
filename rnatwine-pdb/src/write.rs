@@ -63,6 +63,8 @@ pub fn render_pdb(
         };
         for (name, xyz) in a {
             n += 1;
+            // The modern names whatever the template or library wrote: `OP1`, `C1'`.
+            let name = crate::pdbread::normalize_name(name);
             // Element symbol: first alphabetic character of the atom name.
             let el: String = name.chars().filter(char::is_ascii_alphabetic).take(1).collect();
             // Leading space plus left-justify in 3 for names under 4 chars,
@@ -147,7 +149,10 @@ pub fn render_cif(
         let asym = format!("{}", ci + 1);
         for (name, xyz) in a {
             n += 1;
-            let el: String = name.chars().filter(char::is_ascii_alphabetic).take(1).collect();
+            // The modern names, a primed one quoted as PDBx writes it: `OP1`, `"C1'"`.
+            let modern = crate::pdbread::normalize_name(name);
+            let el: String = modern.chars().filter(char::is_ascii_alphabetic).take(1).collect();
+            let name = if modern.contains('\'') { format!("\"{modern}\"") } else { modern };
             s.push_str(&format!(
                 "ATOM {n} {el} {name} {base} {asym} 1 {} {:.3} {:.3} {:.3} {:.2} {:.2} {asym} {} 1\n",
                 i + 1,
@@ -328,6 +333,26 @@ mod tests {
 
     fn one(name: &str, v: [f64; 3]) -> Residue {
         vec![(name.to_string(), v)]
+    }
+
+    #[test]
+    fn atom_names_are_written_in_the_modern_convention_whatever_they_came_in_as() {
+        let res: Residue = ["P", "O1P", "O2P", "OP3", "C1*", "O3'"]
+            .iter()
+            .enumerate()
+            .map(|(k, n)| (n.to_string(), [k as f64, 0.0, 0.0]))
+            .collect();
+        let atoms = vec![Some(res)];
+        let (pdb, _) = render_pdb(&atoms, &['A'], &[], "t", &BTreeMap::new());
+        let names: Vec<&str> = pdb.lines().skip(1).take(6).map(|l| l[12..16].trim()).collect();
+        assert_eq!(names, ["P", "OP1", "OP2", "OP3", "C1'", "O3'"]);
+        let (cif, _) = render_cif(&atoms, &['A'], &[], "t", &BTreeMap::new());
+        assert!(cif.contains(" OP1 ") && cif.contains(" \"C1'\" ") && !cif.contains("O1P"));
+        assert!(!pdb.contains("O1P") && !pdb.contains('*'));
+        // And it reads back to the same names.
+        let back = crate::pdbread::read_structure(&cif).expect("the CIF reads");
+        let read: Vec<&str> = back.residues[0].atoms.iter().map(|(n, _)| n.as_str()).collect();
+        assert!(read.contains(&"C1'") && read.contains(&"OP1"), "{read:?}");
     }
 
     #[test]

@@ -27,10 +27,18 @@ A rail of brushed graphite runs down the left of every page (`app::rail`): the l
 helix turns while anything is computed; the steps in order (**Open**, **Build**, **Inspect**,
 **Edit**, **Export**) as numbered discs joined by a twine thread, the step that is on in
 honey pine and the thread in color as far as it; and at the foot three buttons of one size,
-**Save**, **About** and the switch to the other of dark and light. A step is enabled once it
-has something to show. Opening a design goes to Build, and a finished relax to Inspect.
-**Save** goes to Export and counts the runs of the session not yet written to a run file
-("Save · 2", in pine). Closing
+**Settings**, **About** and the switch to the other of dark and light. **Settings** holds the
+CPU cores relaxes draw on (`pool::thread_budget`): half the cores by default (or what
+`RNATWINE_THREADS` sets), from one to every core, saved in `prefs.json` (`cpu_cores`) and
+applied at start. More lets the searches that relax several starts or conformers side by side
+run more at once (a single solve shares its terms among at most `POOL_WORKERS` helpers);
+fewer leaves the computer free. Results do not depend on it. A step is enabled once it has
+something to show. Opening a design goes to Build, and a finished relax to Inspect. The
+**Export** step, the one way to saving, carries a pine badge counting the runs of the
+session not yet written to a run file: the runs Export's list marks not saved. **Cmd+S**
+(Ctrl+S elsewhere) saves the run on screen from any page, as its **Save...** in that list
+does. There is no menu bar of the app's own: the
+macOS one is the window toolkit's (About, Hide, Quit). Closing
 the window with unsaved runs is held back once, and a dialog offers Export, quitting anyway, or
 staying. The logo and the threads take the room the window leaves: in the shortest window
 (600 points) the name under the logo goes, and `rail_overlap`, held at zero by a test,
@@ -40,31 +48,43 @@ role). The app opens dark, whatever the system theme, since the model's palette 
 against it.
 
 The toolbar over the 3D view is an island with two groups (`app::view_toolbar`). On the left,
-what is drawn: **Drawing**, **Relaxed** / **Initial** once a result is on screen, and the
-representation (**Coarse** / **Twine** / **Full atom**). On the right, how: the color mode (and
-the twine, when Twine is drawn in its own color), **Breathe**, **View options** and **Reset
-view**. Where the view is wide enough for both, they share one row across it, the second at
-its right end; otherwise each takes a row and the island is as wide as the longer. **View
-options** opens a window with the rest: the caption of the color mode, whether the
-kissing-loop handles are drawn over the view, the tuning of the idle motion and the
-turntable, four camera presets and the selection; the full-atom coloring and atom size
-appear there while Full atom is drawn. Base pairs, kissing loops, crossovers and clashes are
-always drawn. The color menu offers five modes (`app::COLOUR_MENU`): plain, displacement
-from the drawing, flexibility, 5′ to 3′, and kissing-loop role. Strain and bend remain in
-`rnatwine_run::scene::ColourMode` and are not offered.
+what is drawn: **Drawn** / **Relaxed**, and the representation (**Coarse** / **Twine** /
+**Full atom**). On the right, how: the **Color** menu, **Thermal motion**, **View options** and
+**Camera**. Every control is always there and keeps its width whatever is chosen (a control
+that cannot act is grayed, its tooltip saying why), so neither group moves. Where the view is
+wide enough for both, they share one row across it, the second at its right end; otherwise
+each takes a row and the island is as wide as the longer. The **Color** menu is one button as
+wide for every mode (`app::colour_menu`); plain is a submenu of the plain colors of the
+style drawn (the twine view's jute, sisal and hemp, `colour::TWINES`; the coarse view's
+sapphire, gold and jade, `colour::PLAINS`), with "alternate copies" when an assembly is on
+screen. **View options** opens a window with the caption of the color
+mode, whether the kissing-loop handles are drawn over the view, the twine's plain tubes, the thermal-motion intensity and
+the selection; the full-atom coloring and atom size appear there while Full atom is drawn.
+**Camera** opens a window where View options stands, under the toolbar at the view's upper
+left, and the two replace each other (`app::open_view_window`): **Reset view**,
+four views along the structure's axes (front, long axis, second axis, quarter roll), the
+turntable with its speed (5 to 90 degrees a second, 23 to start) and the lighting (see
+*Lighting* below). The window scrolls when the view is too short for it. Base pairs, kissing loops, crossovers and clashes are
+always drawn. The color menu offers four modes (`app::COLOUR_MENU`): plain, displacement
+from the drawing, flexibility, and 5′ to 3′. Strain, bend and kissing-loop role remain in
+`rnatwine_run::scene::ColourMode` and are not offered: the loop handles show each loop's role.
 
 - **Relax** is pinned under the Build page, as wide as the panel. It runs what that page is
   set up for and says so: "Relax tile", "Relax 6 copies", "Relax tube 12 x 6", with the wait
   to expect under it ("about 25 s"). While a relax runs the strip shows, top to bottom: the
-  progress bar; the stage ("Relaxing: final relax"); the time so far against the time expected
-  ("0:42 of about 1 min"); **Cancel relax**, in red; and **Details**, folded, with the junction
+  progress bar, for the whole run; what is relaxing ("Relaxing: one-copy reference solve",
+  "Relaxing: bent-copy starts: 2 of 7 relaxed, 7 at once") with its stage under it, dimmed
+  ("final relax"); the time so far against the time expected ("0:42 of about 1 min"); **Cancel relax**, in red; and **Details**, folded, with the junction
   search and the solver's iteration, energy and gradient. See *The twine elements* and *The
   wait to expect* below.
-- **Drawing** shows the design as pyFuRNAce drew it, built under the current flags and loop
-  roles and unrelaxed. Earlier runs stay in Inspect. Opening a design does the same, so its
-  loops can be picked before any relax. The drawing is built on a worker thread, since the
-  largest designs take seconds, and a result for a design that is no longer open is dropped.
-- **Reset view** frames the whole design again; it moves the camera and nothing else. Zoom,
+- **The drawing.** Opening a design shows it as pyFuRNAce drew it, built under the current
+  flags and loop roles and unrelaxed, so its loops can be picked before any relax. Until a
+  relax, the drawing follows those settings: when they change it is built again once they
+  have stood `REDRAW_SETTLE` (0.5 s), so a burst of edits builds once (`App::follow_drawing`).
+  The design's own choices, an other isomer among them, stay. The drawing is built on a
+  worker thread, since the largest designs take seconds; a result for a design that is no
+  longer open is dropped, and a rebuild that fails leaves the drawing as it was.
+- **Reset view** (Camera) frames the whole design again; it moves the camera and nothing else. Zoom,
   by scroll or trackpad pinch, stays between 0.05 and 20 times the framing distance and
   moves at most 1.25 times per input event, so the design cannot be lost from view.
 - Once a relax draws its first live iterate, **strain** and **bend**
@@ -72,12 +92,15 @@ from the drawing, flexibility, 5′ to 3′, and kissing-loop role. Strain and b
   built and would not move with the structure.
 - **Cancel relax** stops the relax at its next iterate. The app keeps no result, and the last
   live iterate stays on screen, labeled as one.
-- **Relaxed** / **Initial** switch a result between its relaxed geometry and the design as
-  built from its drawing (`case.pos_built`), in the same frame (`Scene::swap_geometry`).
-  Clashes describe the relaxed geometry and are hidden on the initial one. This is the one
+- **Drawn** / **Relaxed** switch a result between the design as built from its drawing, the
+  shape the relax started from (`case.pos_built`), and its relaxed geometry, in the same
+  frame (`Scene::swap_geometry`); nothing is rebuilt and nothing is cleared. Before a relax
+  the switch shows Drawn, grayed. Clashes describe the relaxed geometry and are hidden on the
+  drawn one. This is the one
   geometry switch: the full-atom view and its PDB export follow it (`atoms_geometry`), and
   the export is named `<name>.pdb` or `<name>.initial.pdb`.
-- **The line over the view** (`shown.rs`) says what is drawn: the initial model, a relaxed
+- **The view's label** (`shown.rs`), along the foot of the view, level with the Relax strip's
+  bar, says what is drawn: the initial model, a relaxed
   run (or assembly and its copies), the initial geometry of a run, or a relax in progress
   or stopped. A relax in progress or stopped is drawn in amber and is never called a result.
   An imported design (an `<name>.import.toml` beside its `.dat`) opens as **AS IMPORTED**:
@@ -103,7 +126,7 @@ from the drawing, flexibility, 5′ to 3′, and kissing-loop role. Strain and b
   search runs several side by side; see docs/assembly.md) and how many are scored (and
   stalled) or abandoned. It also gives the lowest so far under the search's own rule (lowest
   energy among the converged), and says that the lowest converged is kept after all of them.
-  The line over the view prefixes the stage with `conformer k of n`, the lowest-numbered one
+  The view's label prefixes the stage with `conformer k of n`, the lowest-numbered one
   solving, which is the one drawn. The Designs panel lists every finished conformer with its
   energy or its abandon ratio. Each conformer starts with a one-copy reference solve, named in
   the view and stopped by Cancel (`copy_baseline_cancellable`), with its iterates undrawn. The
@@ -126,11 +149,11 @@ from the drawing, flexibility, 5′ to 3′, and kissing-loop role. Strain and b
 
 | step | holds |
 |---|---|
-| Open | **Library** (the repository's `library/designs/`, found above the executable or working directory), **Folder**, **File**, **Import structure** (PDB, mmCIF or oxRNA; `import_ui.rs`, see [pdb_import.md](pdb_import.md)), the registry picker when `RNATWINE_DESIGNS` is set, and the open folder's designs as cards (size, kissing loops, saved setups), found by typing part of a name. A design that cannot be built says why and does not open |
+| Open | **Library** (the repository's `library/designs/`, found above the executable or working directory), **Folder**, **Open...** (one file of any kind it reads, opened as what it is, with the kinds listed under it; below), the registry picker when `RNATWINE_DESIGNS` is set, and the open folder's designs as cards (size, kissing loops, saved setups), found by typing part of a name. A design that cannot be built says why and does not open |
 | Build | first the design's saved setups as cards, each with what it builds and a badge when it carries settings that are not the adopted ones (`setups::describe`, read from the setup's own config), then what to set up: the tile alone, copies (dimer, ring, chain), or a tube or sheet. Then the setup: loop roles, copies and topology or the lattice (below). Dendrimer growth is not offered (`rnatwine grow` has it). The design's files and its KL template are folded at the foot. **Relax** is pinned under the page |
-| Inspect | **This run**: metrics and the kissing-loop table; for a lattice the interior score (`analysis::lattice_score`). **Runs**: this session's runs, those not saved marked, with the opt-in comparison. **Experiment**: the model against a deposited structure (not built yet) |
+| Inspect | **This run**: metrics and the kissing-loop table; for a lattice the interior score (`analysis::lattice_score`). **Runs**: this session's runs, those not saved marked, with the opt-in comparison. **Compare**: the relaxed model against a structure, a density map or another run (below) |
 | Edit | stem, dovetail and linker length edits at the selected nucleotide, each relaxed from the shape on screen (below) |
-| Export | for an imported design, **Write pyFuRNAce .json** ([pdb_import.md](pdb_import.md)); save/load run (`.rtrun`), write relaxed `.dat`, **Write relaxed pyFuRNAce .json**, export the full-atom PDB, and **Write twine model (.glb)** (below) |
+| Export | for an imported design, **Write pyFuRNAce .json** ([pdb_import.md](pdb_import.md)); **Runs**: every run of the session with its energy, termination and whether it is saved and on screen, each with **View** and **Save...**, and **Save all unsaved...**; **Structures of run #n**, the run on screen: write relaxed `.dat`, **Write relaxed pyFuRNAce .json**, export the full-atom PDB (below); **Export image (.png)** and **Write twine model (.glb)** |
 
 **About** (`about.rs`) shows the logo and says what RNAtwine is, gives the model in three paragraphs and its
 figures (the calibrated mechanics of a duplex, the crossover rest length, the capsule radius,
@@ -141,7 +164,7 @@ credits with the way back to the standard ones. A config file given to `rnatwine
 --config` is the way to run others.
 
 **Interface text.** Labels, captions and status lines state what is on screen and what a
-control does, in plain words and without emphasis in capitals. The line over the view
+control does, in plain words and without emphasis in capitals. The view's label
 (`shown::Shown::label`) names the picture: `AS DRAWN`, `AS IMPORTED`, `RELAXING (stage):
 iteration n`, `RELAXED, run #n`, `QUICK RELAX, run #n`, `EDITED (n edits), not yet relaxed`;
 a relax in progress or stopped is drawn in the caution color. A run under the standard
@@ -153,6 +176,55 @@ every page in a 900 x 600 window, and `shell_shots` prints it. A page that did o
 scrolled sideways and never widens the panel, since a right panel wider than its bound is
 drawn with its left edge under the view.
 
+### Runs, Open and Export (`app/runs.rs`)
+
+**Each run's run file.** A finished relax's run file (`Solved::to_runfile`) is kept with its
+history id as the run is adopted, so any run in the list saves as it was solved: its own flags,
+assembly and junction state, loop roles and coordinates, not the live ones. A record goes with
+its run when the history drops the run or clears it with its design. **Save...** asks for a
+path (`<design>_run<n>.rtrun` offered); **Save all unsaved...** asks for a folder and writes each
+unsaved run there under that name, or, when a file of that name is there, beside it as
+`<design>_run<n>_2.rtrun` (the first free `_k`, `open::unused_path`); a file is never replaced
+unasked, and the status names the runs written under another name.
+
+**The run on screen and its structures.** Export's structures are always of the run on screen,
+named in the heading; with the drawing on screen there are none to write. The latest run's case
+is in memory. An earlier run is exported on its own case, restored from its record on a worker
+(`open::restore`, below) with the report its solve made, never on the latest run's case: its
+relaxed `.dat` is byte for byte the one written while it was the latest (a test, and the
+`runs_shots` harness on a library design). The panel gives its energy at its coordinates on the
+restored case beside the one recorded when they differ. Its full-atom PDB is written on a worker
+(`session::export_pdb`), and the B-factor column filled with its own RMSF, as for the latest run.
+
+**Viewing an earlier run.** `show_run` measures and draws a run on the latest run's case only
+when the two share one (`open::shares_case`: the same design, reference, loop roles and
+assembly, its joins in any order and its junction state the same, and the same flags but for
+those that choose only the start: `quick_start`, `assembly_facing_offset_nm`, `assembly_belt`,
+`assembly_belt_chord`, `assembly_expand`, `assembly_bent_start`). Any other run, two dimers of
+one design in different junction states, say, is restored first and drawn on its own case.
+This also lets a run be viewed after the drawing has replaced the latest run's model.
+
+**One Open.** **Open...** takes any file the app reads and opens it as what it is
+(`open::classify`, by extension, case ignored, and the files beside it): a design's `.dat`,
+`.txt`, `_forces.txt` or `.top` opens the design; a pyFuRNAce `.json` opens as described under
+Session; a `.pdb`, `.cif`, `.mmcif` or `.ent` is imported (`import_ui.rs`, see
+[pdb_import.md](pdb_import.md)); a `.dat` or `.oxdna` with only the `.top` of its name beside it
+is imported as an oxRNA configuration (a `.dat` with its `.txt` is a design), and so is a `.top`
+with only its `.dat`; an `.rtrun` is a saved run. Anything else is refused with the list of what
+is read, which is the list under the button (`open::FORMATS`).
+
+**A run file opened.** Its design opens under the run's flags, reference, assembly (or lattice)
+and loop roles, which become the Build step's, and the run is restored on a worker, not solved
+again: the case built as a score builds it, the measures and the energy taken at the stored
+coordinates, and the termination, gradient, iterations and solve time as the file recorded
+them. A relax from a run's coordinates stops at once only when their gradient is within the
+gradient stop, which a run ended by the Newton stop, above it, is not. The run joins the
+session's runs, counted saved, its record the file itself; opened in a session on the same
+design, the runs already there stay. The status gives the energy as `as saved`, or as
+`scored <E> under this version (saved <E>)` for a file whose recorded energy this version does
+not reproduce. A design no longer where the file says is refused by name, before anything is
+opened. Nothing recorded of the schedule (stages, ramp, the per-copy reference) is rebuilt.
+
 ### Colour modes, flexibility and the idle motion
 
 The view colours nucleotides by one of seven modes (`scene::ColourMode`): strain, bend,
@@ -163,27 +235,43 @@ strands start again.
 
 **Flexibility** is the harmonic RMSF at 310 K per nucleotide, from the model's Hessian at the
 relaxed geometry: the thermal spread the `relax` command reports (`session::flexibility`,
-[numerics.md](numerics.md)). The ramp runs from 0 to `colour::FLEX_CAP_NM` (1 nm), a display
-cap. Nucleotides the spread does not determine are drawn gray, never ramp-cold. It is computed
+[numerics.md](numerics.md)). The ramp spans the structure's own range on a log scale
+(`colour::flexibility`, `Scene::rmsf_range`): teal at the 2nd percentile of the determined
+nucleotides' RMSF, red at the 98th, and the caption gives both in nm. A fixed cap did not
+serve: a whole tile moves 0.35 to 1.5 nm (5HTA), a 6HB-C dimer 1 to 40 nm, so under the old
+1-nm cap nearly every nucleotide was red. RMSF spreads by factors, hence the log scale.
+Nucleotides the spread does not determine carry a mode too soft to measure: they are the
+loosest of all (the free single-stranded ends), drawn red with the caption saying so. It is computed
 on a worker thread, on its own copy of the model, the first time the flexibility colours, the
 idle motion or a PDB export asks for it, and belongs to one solve (`solve_serial`): a new
 relax drops it. It is of the relaxed geometry of the latest relax, so the initial geometry, a
 run redrawn from the runs list and a relax in progress are drawn gray.
 
-**Breathe** (the toolbar) draws the relaxed structure, coarse or twine, swinging along its
-softest modes (`breathe::Breath`). Mode `j` has the amplitude `gain * sqrt(kT / lambda_j)`,
+**Thermal motion** (the toolbar; `breathe.rs` in the code) draws the relaxed structure, coarse or twine, swinging along its
+softest motions of the whole (`breathe::Breath`). The modes drawn are the softest positive,
+non-rigid ones (`modes::mode_kind`, as the thermal spread classes them) that move at least
+`breathe::COLLECTIVE_SHARE` (a tenth) of the nucleotides, by participation ratio
+(`breathe::moved`, `breathe::collective`). An assembly's loose ends are softer than any
+motion of the whole: the 6HB-C type-1 dimer's twelve softest positive modes each move 3 to 8
+nucleotides (one moves 115), its motions of the whole (365 to 1,127 nucleotides) come after
+them, and drawing the softest eight left the structure still but for its ends. The search
+therefore takes the spread's 40 lowest modes and `breathe::LOCAL_PER_COPY` (12) more for each
+copy (`breathe::search_size`), doubled while fewer than `breathe::MIXED_MAX` are found, to at most `breathe::SEARCH_MAX` (320) (`breathe::widened`); with none found, Thermal motion
+is grayed and says so. Mode `j` has the amplitude `gain * sqrt(kT / lambda_j)`,
 held to `breathe::reach`: a mode soft enough for that amplitude to carry a nucleotide many
 bond lengths along a straight line (a loop or end the model barely holds: the harmonic
 estimate gives one design's softest mode 122 nm) is drawn only as far as changes its
-most-changed backbone step by `STEP_CHANGE_MAX_NM` (0.3 nm), and the line over the view says
+most-changed backbone step by `STEP_CHANGE_MAX_NM` (0.3 nm), and the view's label says
 how many modes are held. A mode that carries its nucleotides along together, as a bend of
-the whole tile does, changes no step and is not held. The controls, in View options, are
-the temperature (0 to 400 K; the amplitude goes as its square root), the share of that
-amplitude drawn (x0.25 by default) and how many of the softest modes are mixed (1 to 8). The
-amplitudes are the model's. The speeds and phases are chosen so the loop repeats every
+the whole tile does, changes no step and is not held. One control, in View options, sets
+the swing: the intensity, the share of the thermal amplitude at 310 K drawn (25 % to start,
+0 to 100 %); the eight softest such modes are mixed. (Temperature and amplitude were separate
+knobs, but both scaled the same swing.) Its one control is the amplitude, `gain` times each mode's sqrt(kT/lambda) at 310 K (default 25%), set by a 1950s-style pointer knob (`knob.rs`) centered in View options. It has no scale numbers, only a wedge that widens along its sweep: it is a coarse control. Drag up or right, scroll, or use the arrow keys; double-click resets; turning it up starts the motion. Thermal motion is grayed, saying why, until there is a
+relaxed structure to move: it needs a relax, the latest relaxed structure on screen, the
+coarse or twine view, and no relax running. The amplitudes are the model's. The speeds and phases are chosen so the loop repeats every
 `breathe::PERIOD_S`, so the motion is a picture of the modes and not a trajectory. Only the
 picture moves (`build_draw::build_displaced`): the scene, its colours, the metrics, the loop
-table and every export stay those of the relaxed structure, and the line over the view says
+table and every export stay those of the relaxed structure, and the view's label says
 the structure is drawn off its coordinates. Picking follows the structure as drawn. It is a
 harmonic estimate about one minimum of a coarse model and cannot show a loop opening.
 
@@ -197,14 +285,24 @@ flexibility is known; the status line says when. A PDB of the initial geometry i
 
 `theme.rs` holds the app's colours, one `Palette` per mode: three grounds (behind the view,
 panels, raised), text and dim text, sapphire as a fill and as text, honey pine as a fill (the step that is
-on, Save with runs unsaved, a loop that joins, the bullets of the headings), sand gold as the
+on, the count of runs unsaved, a loop that joins, the bullets of the headings), sand gold as the
 text of a caution, and an alert red. `theme::install` builds both egui styles from them; widgets take colours from
 `theme::of(ui)` (`good`, `warn`, `alert` for the three meanings) and never from the model's
 palette, whose colours are picked for the 3D view and are not all readable as text. Every
-text colour is tested to 4.5 to 1 on every ground it is drawn on, in both modes. In the light
-mode the model is drawn at `Palette::model_gain` of its linear brightness
-(`ViewOptions::gain`), and dimmed geometry fades toward the mode's ground
-(`ViewOptions::ground`). The rail is brushed graphite with white text in both modes: one even run from a lighter top
+text colour is tested to 4.5 to 1 on every ground it is drawn on, in both modes.
+
+The model is drawn for the ground it sits on, through two settings of the palette.
+`Palette::model_light` (`render::Lighting`) sets the shader's ambient light, a rim of light
+added at the outline, and a darkening of the outline. The dark ground keeps the original
+lighting (ambient 0.28, rim 0.18, no edge). The light ground uses ambient 0.46, no rim and an
+edge of 0.62, because a lit outline blends into a light background while a darkened one draws
+the shape like a pen line. `Palette::model_deepen` (`ViewOptions::deepen`,
+`build_draw::deepened`) darkens pale colors in proportion to their luminance, up to 0.32 on
+the light ground. Pale grays, straw and the selection gold then hold against the background,
+and the saturated ends of the ramps keep their full strength. An earlier flat gain of 0.6
+muted every color equally. Element colors in the full-atom view are not deepened. Dimmed
+geometry fades toward the mode's ground (`ViewOptions::ground`). `common.wgsl::shade` and
+`raster::shade` compute the same terms, so CPU pictures match the GPU. The rail is brushed graphite with white text in both modes: one even run from a lighter top
 to a darker foot, the same across its width (`rail_ground`, `paint_rail`).
 
 One scale, so that the panel reads as one instrument. Text is in four sizes: captions 13,
@@ -221,7 +319,7 @@ geometry, the representation, a loop's role, the topology. A section of a panel 
 
 `twine_ui.rs` draws the logo and the progress bar from pictures of the model's own duplex
 in the twine style, built into the binary (`assets/logo.png`, `assets/twine_ring.png`,
-`assets/twine_tile.png`; the window and dock icon is `assets/app_icon.png`, set at start so
+`assets/twine_bar.png`, `assets/twine_tile.png`; the window and dock icon is `assets/app_icon.png`, set at start so
 that an app run outside its bundle shows it).
 
 - **The logo** is a ring of 55 base pairs, five turns of the helix, seen head-on. While a
@@ -236,17 +334,43 @@ that an app run outside its bundle shows it).
   stands at the head of the rail, beside the title in About, and in the toolbar during a
   full-atom build.
 - **The progress bar** is a twine duplex in a well as wide as the Relax strip, `BAR_H` (36
-  points) high. Its picture is one turn of the helix, which repeats (the plies and fibres
-  make whole turns in one turn of the duplex, and the turn is assembled from eight renders,
-  each seen head-on, so the ends meet). Turning a helix about its axis moves its picture
-  along the axis, so the bar turns by sliding the picture toward its tip (`bar_u`), at any
-  frame rate. The tip stands at the fraction given and fades out over `BAR_FADE`; a relax
-  just begun shows `BAR_STUB` of it.
-- **What the bar measures.** A relax reports no percentage. The bar is a gauge of
-  convergence (`gauge`): the fall of the gradient's infinity norm from its first value in the
-  current stage toward the gradient stop (`lbfgs::GRAD_STOP_PN`), in decades, never running
-  back within a stage and starting again with each stage. It says nothing of the time left;
-  the line under it does.
+  points) high: the model's A-form duplex (`helixfit::ideal_duplex` with the default helix
+  parameters, so its major and minor grooves are the model's), straightened out and seen
+  from the side, turning about its axis once every `TURN_S` (1.6 s). `assets/twine_bar.png` holds
+  the turn as `BAR_FRAMES` (24) frames, each a strip `BAR_W` (1440) pixels long and
+  `BAR_H_PX` (72) high, one under another; `twine_art.rs` renders them on the CPU with the
+  twine shader's own shading (`examples/bar_frames.rs` writes the file). The bar shows the
+  frame due (`bar_frame_at`) from its left end, and is drawn again only when the next frame
+  is due. The tip stands at the fraction given and fades out over `BAR_FADE`; a relax just
+  begun shows `BAR_STUB` of it.
+- **What the bar measures.** How far the whole run has come, start to finish
+  (`rnatwine_run::progress`), from what the run says of itself as it goes, never from a clock.
+  A run is a sequence of parts, each weighted by its usual share of the time: an assembly's
+  one-copy reference solve, its relax and its cut-copy reference solve (a one-copy solve
+  weighs `(1/copies)^1.5` of the relax); on the bent-copy path the short chain, its seeds and
+  the starts (7, 16 and 77 %). A part is one solve, or a batch side by side (the seeds, the
+  starts, the conformers of a junction search), counted as the work done of the work done and
+  left: each solve running by its own stages and gradient (`StageFollow`), each waiting as a
+  whole solve, each finished as far as it had come when it stopped (a conformer cut after its
+  drive counts as what it ran); the starts' two batches count as one. A solve tried at
+  several settings in turn (a facing dimer's offsets) counts each try as its share. A solve is one fold, or two when a final stage follows, and a fold runs through its
+  stage kinds by fixed shares (`STAGE_KINDS`: drive 12 %, staged relax 12 %, axis-bend ramp
+  8 %, bend-stiffening phase-in 8 %, final relax 52 %, remedies and checks 8 %), numbered
+  stages ("stage 2 of 5") splitting their kind evenly. Within the running stage the bar
+  advances by the fall of the gradient's infinity norm from its first value in the stage
+  toward the gradient stop (`lbfgs::GRAD_STOP_PN`), in decades (`gauge`). A stage or part
+  that does not run is skipped, so the bar can jump; it never runs back (the app holds the
+  largest fraction shown). The shares are a compromise between measured runs
+  (`examples/stage_times.rs` prints each stage's seconds and where the bar stood as it
+  began): the final relax took 37 and 54 % of 5HTA's two folds and 80 and 84 % of a chain of
+  eight Strip_3x copies'. The bar says nothing of the time left; the line under it does.
+- **What is relaxing.** A solve nested in the run's, the one-copy reference solve in an
+  assembly's build or the cut-copy reference solve after it, runs on the run's own progress:
+  its name stands before its stage in the line ("one-copy reference solve · final relax"),
+  its iterations move the bar, and the reference solve's iterates are drawn when the copy is
+  what is on screen (an iterate is drawn only on a scene of its size). A batch side by side
+  shows the lowest-numbered solve still running: its iterates, its assembled start and its
+  stage after the batch's count.
 - **The thread** between two steps of the rail is the same picture on its side
   (`Art::thread_down`), faint beyond the step that is on.
 
@@ -254,17 +378,25 @@ that an app run outside its bundle shows it).
 
 `estimate.rs` says how long a relax will take, before it and while it runs. Three sources,
 best first. (1) Earlier relaxes of the same setup (design, what is relaxed, nucleotides in
-all) on this computer: their median, "as last time". (2) A law of time against size,
-`BASE_S * nt^EXPONENT` seconds (5.4e-4 and 1.56), scaled by the median ratio of this
-computer's earlier relaxes of anything to the law. (3) The law alone. The law was fitted to
-nine library designs of 91 to 1312 nucleotides, each relaxed once as a single tile on one
-computer; their times lay within a factor of 1.81 of it (`SPREAD` is 1.8), and it is an
-extrapolation for larger designs and for
-assemblies until one has been relaxed here. The wait is worded coarsely ("under 5 s", "25 s",
-"1.5 min", "1 h 10 min"); a relax that outlasts the upper end of its range says so ("3:20 so
-far, longer than the 1 min expected"). Each finished relax started from the Build page is
-kept, from the click to the result, in `timings.tsv` beside the preferences file (design,
-what, nucleotides, seconds; the latest 400). Relaxes after a length edit are not timed.
+all) on this computer: their median, "as last time". (2) A law of time against size with the
+range most relaxes of that size take, scaled by the median ratio of this computer's earlier
+relaxes of anything to the law. (3) The law and its range alone. The law is the paper's: the
+least-squares line, log-log, through the wall times of the 217 relaxations whose results it
+uses (Supplementary Fig. solver b; tiles, assemblies, ring scans and short chains of 364 to
+9,768 nucleotides, one thread each on a loaded 18-thread computer), `PAPER_BASE_S *
+nt^EXPONENT` seconds (6.09e-5 and 2.138). 80 % of those runs lay between `LOW` (0.26) and
+`HIGH` (3.8) times it, at every size, so before a first relax the readout is that range
+("usually 30 s to 7 min"): designs of one size differ that much. `SINCE_PAPER` (0.41) scales
+the paper's runs to this version at its default threads: five jobs of the paper's figure run
+timed again (5HTA tile, 6HBC_prog, 5HTB_3X sheet and the 6HB-C type-1 dimer, all among the
+217, and the Strip_3x_alphaKL_G_CAA chain of eight, a figure-run job the panel leaves out) took
+0.61, 0.60, 0.41, 0.12 and 0.17 of their figure-run times, the assemblies gaining most from
+solving their starts side by side; four of the five lie in their range and the fifth just
+under it. The wait is worded coarsely ("under 5 s", "25 s", "1.5 min", "1 h 10 min",
+"2 to 9 min"); a relax that outlasts the upper end of its range says so ("5:00 so far, longer
+than the usual 15 s to 4 min"). Each finished relax started from the Build page is kept, from
+the click to the result, in `timings.tsv` beside the preferences file (design, what,
+nucleotides, seconds; the latest 400). Relaxes after a length edit are not timed.
 
 ### Loop handles
 
@@ -303,14 +435,20 @@ the pattern moves with a breathing strand and does not slide along it. The colou
 colour mode's; with nothing mapped onto the strand (uniform) it is the colour of twine, one
 of `colour::TWINES` (jute, sisal, hemp), and in an assembly copies joined to each other take
 different twines (`colour::twine_of_copies`: two alternate along a chain or an even ring, an
-odd ring takes the third once).
+odd ring takes the third once). The coarse view does the same with its own plain colors
+(`colour::PLAINS`, `colour::cycle_of_copies`). The copies and their joins are the scene's own
+(`Scene::copy_starts`, `Scene::copy_joins`, from the case it was built from), so a drawn
+assembly alternates before it is relaxed, and "alternate copies" in the plain submenu turns
+it off.
 There is no twine geometry: `twine_impostor.wgsl` draws one capsule per segment and steps each
 eye ray down to a height field of plies and fibres, so the outline and the grooves are the
 twine's own. It costs several times the coarse view per pixel and is a style for stills. The
 CPU rasteriser (`raster`) draws the plain tube. Twine segments are not in the GPU pick pass;
-the app picks on the CPU against the nucleotides.
+the app picks on the CPU against the nucleotides, within the tube's radius of its axis.
 
-**Turntable** (View options) turns the view slowly about the vertical.
+**Turntable** (Camera) turns the view slowly about the vertical, at the speed set there.
+
+**The image.** Export writes the 3D view as a PNG (`image_export.rs`): what is drawn, in its colors and from its camera, at one, two or four times the view's size in points (the pixel sizes are on the buttons), on the view's ground or a transparent one. It goes through the renderer the view uses, on the app's own GPU, into an offscreen target that stores the shaders' colors as the window's surface does (`Rgba8Unorm`, not an sRGB format, so the image has the screen's colors rather than paler ones), drawn `SUPERSAMPLE` (2) times finer along each side and filtered down in linear light, weighted by coverage, so edges are smooth and a transparent ground does not darken them. An image wider than the GPU's largest texture is shrunk to it, and one too large to draw finer is drawn at its size (`image_export::sizes`). If the GPU path fails, the CPU rasteriser (`raster.rs`) stands in, the twine as plain tubes, and the status says so.
 
 **The twine model.** Export writes what is on screen as a `.glb` mesh (`twine_mesh.rs`) for
 ChimeraX, Blender and other renderers: each ply a core tube with seven fibres wound on it, or
@@ -320,25 +458,137 @@ angstrom in the frame of the design's own coordinates, which is the frame of an 
 so the mesh lies on the atoms (the scene's viewing frame is undone). It is written on the UI
 thread.
 
+### Selecting a nucleotide
+
+**Picking** (`app/nt_card.rs::pick_at`) hits what is drawn, on the CPU. In the coarse view it
+takes the front bead or bond, with beads at 1.6 of their drawn radius. In the twine view it
+takes the nucleotide whose stretch of tube the ray passes through. In the full-atom view it
+takes the front ball or stick (`build_draw::pick_drawn`; balls at least 0.09 nm, sticks
+0.05 nm), which selects that atom's residue and records the atom. The pointer over the view
+rings the nucleotide under it before any click, and the cursor becomes a hand.
+
+**What a selection draws** (`build_draw::Focus`). The selected nucleotide is gold. Its partner
+(base pair, otherwise kissing-loop partner) is sky blue, and the pair between them is a gold
+rod. The neighbors of both along their strands stay at full color while everything else
+fades (View options, dim). In the coarse view the two beads are enlarged. In the twine view
+each is a one-nucleotide band of the twine in its color, drawn as a collar 1.2 and 1.1 times
+the tube's radius, so a band half hidden behind another strand still shows; a nucleotide on
+no strand of two or more is drawn as a bead. In the full-atom view the two residues' carbons
+take the two colors (every atom does when coloring by residue) and their balls are 1.3 times
+larger (`atomistic::draw_atoms_focused`). Over the view, a ring with a dark halo marks the
+selection and its partner whatever lies in front, with a chip naming the selection.
+
+**View options** keeps the same sections in every view. *Model* has a size and a style
+row whose meaning follows the view: the coarse spheres' radius (nm); the twine's thickness (a
+multiple of `TWINE_RADIUS_NM`) and rope or tube (`ViewOptions::plain_twine`, remembered); the
+full-atom balls' size and coloring by element or nucleotide. *Show* toggles the loop labels,
+base-pair rods, loop and bKL bonds, crossovers, clash markers, the drawn model as an overlay
+and the dimming of all but a selection. Then *Thermal motion*.
+
+**Lighting** (Camera; `lamp.rs`, `theme::ViewLight`) sets where the light comes from and, for
+the ground in use, the shadow fill, rim and outline (`render::Lighting`), with controls in the
+thermal-motion knob's bakelite and no scales; hovering gives the values. The lamp dial is an
+ivory ball lit under the current settings by `raster::shade`, the shader's lighting term for
+term. Its brass lamp stands where the light's direction meets the ball: the angle round the dial
+is the azimuth (from the right; 90° lights from above), and the lamp sits cos(elevation) of the
+radius out, grazing at the rim and head-on in the middle. Drag the lamp; the wheel turns it round
+(up is clockwise, one turn per `knob::SCROLL_FULL_PT`); once it is clicked the arrow keys move it
+`knob::KEY_STEP` of the radius; a double click returns the direction to `render::LIGHT_DIR`.
+Three small knobs (`knob.rs`) set fill, rim and outline, 0 to 1, on the ground on screen; the
+other ground keeps its own, and a double click returns a knob to its ground's value
+(`Palette::model_light`). The push-button returns the direction and both grounds to the
+defaults. A focused knob or dial keeps the arrow keys (`knob::lock_arrows`), which egui would
+otherwise use to move the focus. The lighting lasts the session and is not saved; the image
+export uses it. `shell_shots` draws the window at the defaults (`8_camera_*`) and with the lamp
+moved low on the left (`8_camera_lamp_*`).
+
+**Compare** (Inspect; `app/compare.rs` on `rnatwine_run::experiment`, also `rnatwine compare`)
+compares the relaxed run on screen with a PDB or mmCIF structure, deposited or modeled, an
+MRC/CCP4 density map, or another run: one of this session's (**Run this session**, listing the
+runs other than the one on screen) or a run file (**Open run file...**, `.rtrun`). Files are
+read on a worker thread. A run is compared by its nucleotide sites, the same sites the model
+has. A run of the same design (as many nucleotides, the same sequence) is matched nucleotide i
+to nucleotide i (`How::ByIndex`): RMSD after Kabsch superposition and each nucleotide's
+deviation. Two runs can number the identical copies of one assembly differently, so the copies
+of a run of whole copies are matched under every labelling up to `RELABEL_ALL` (4) copies, and
+under the cyclic shifts and their reverses above; only copies of identical sequence are
+exchanged, the lowest RMSD is kept, and the panel says which labelling won and the RMSD as
+numbered (`Relabel`, copies numbered from 1, model -> run). A run of another design is treated
+as a structure whose chains are its strands. A run file's sequence and strands come from the
+design files it names, else files of the same names beside it; when neither is found and it
+names the open design, the open design's are taken and its description says so
+(`Reference::for_design`). Chains whose sequence matches a design strand (semi-global
+alignment; at least `experiment::MIN_IDENTITY` (0.8) of the aligned nucleotides identical,
+covering at least `MIN_COVER` (a quarter) of the shorter) are compared nucleotide for
+nucleotide: C1' RMSD after Kabsch superposition. Anything else is fitted by shape: the model's
+C1' sites moved rigidly by ICP (`ICP_ITERS`, from four principal-axis starts) into the
+reference's C1' sites, or into a map's largest 6-connected piece above a contour that encloses
+`enclose` times the model's molecular volume (`NT_VOLUME_NM3` = 0.30 nm^3 a nucleotide; default
+2, about the manuscript's mean + 8 sd on EMD-13592). A map's mirror image is fitted too and
+kept when its mean distance is below `MIRROR_MARGIN` (0.9) of the original's, and the panel
+says so. The comparison is keyed by the run on screen (its history entry's coordinates) and the
+contour, so a run put on screen from the Runs list is compared in its turn; with no relaxed run
+on screen there is nothing to compare. The reference is drawn over the relaxed structure in
+pale lilac (`build_draw::add_reference`: a structure's C1' trace, a run's strands, a map's
+surface voxels as dots; a run's only when asked, since within a nanometre of the model its
+trace hides the colors), and the color mode **vs reference** colors each nucleotide by its
+distance, scaled to the 95th percentile, gray where not compared. The model stays where it is;
+the reference is moved.
+
+**The card** (`nt_card`, data from `inspect::report`) sits at the view's top right. It shows:
+
+- **Head:** the base and index, the atom clicked, the strand and its length, the copy, and
+  four buttons (5' and 3' neighbor, partner, center the view).
+- **Pair:** the partner, the pair class from the two bases (Watson–Crick, G·U wobble,
+  non-canonical), and the kissing loop.
+- **Context:** three nucleotides either side along the strand, the pairing marks, and the
+  partners read 3' to 5'.
+- **Model:** how far the relax moved the nucleotide, its RMS fluctuation once that is
+  computed, and up to two close contacts.
+- **Structure:** the conformation once full atoms are built for the geometry on screen; in
+  Inspect without them, a Build button. It gives the sugar pucker (pseudorotation phase),
+  anti or syn with χ, the backbone torsions α to ζ (A-form values on hover), the C1'–C1'
+  distance to the partner, stacking on each neighbor (ring centers within 4.5 Å and planes
+  within 30°), and a backbone gap where O3'–P exceeds 1.8 Å.
+
+Torsions follow the IUPAC definitions and atom names are read with `'` or `*`. The left and
+right arrow keys step to the 5' and 3' neighbor, P to the partner, and Escape deselects.
+
 ### Pictures of the shell without a GPU
 
 `cargo run --release -p rnatwine-app --example shell_shots -- <library folder> <design> <out>`
 writes one PNG per page, dark and light, the View options and About windows, then one per
 colour mode, one of the idle motion, the loop handles at rest, under the pointer and pinned,
 the handles from far off and with the view turned, the twine style (as plain tubes), the
-relaxed design's twine model and PDB, and a relax two seconds in, with its bar and its
-readout (`app/shots.rs`). It prints the softest modes with how far each would swing a
+relaxed design's twine model and PDB, a paired nucleotide under the pointer and then
+clicked with its card in each style (`19_hover_*`, `20_picked_*`), and a relax two seconds
+in, with its bar and its readout (`app/shots.rs`). It prints the softest modes with how far each would swing a
 nucleotide, any page wider than the side panel, and the stage and gauge of the relax in
 progress. The app's own egui pass is run headless and
 rasterised on the CPU, with the 3D view drawn by `raster` where the paint callback sits. The
 pictures show the layout, the colours and the numbers the app computes. They say nothing
 about the wgpu pipelines.
 
+`cargo run --release -p rnatwine-app --example runs_shots -- <library folder> <design> <out>`
+draws the Open page and Export with three runs under different stiffnesses: the latest on
+screen, an earlier one on its own restored model, and a saved run opened from its run file in
+the same session and in a new one. It prints each run's numbers, whether the earlier run's
+relaxed `.dat` from its restored model matches the one written when it was the latest, and
+each opened run's energy against the saved one.
+
+`cargo run --release -p rnatwine-app --example view_look -- <design .dat> <out> [<nt>]` draws
+the 3D view alone through the real wgpu pipelines: coarse, twine and full atom, on both
+grounds, with and without a selection. On a machine with no GPU adapter it falls back to
+`raster` and reports that it did.
+
 ### The Build step
 
-**Start screen.** For a freshly loaded design the tab first asks what is being built:
-Single tile, Ring or chain of copies, Tube or sheet, or Dendrimer. Below the choices it
-lists the design's saved setups, each loadable in one click. **Setups** returns to this screen.
+**Start screen.** For a freshly loaded design the tab first asks what is being built, one
+card for each kind with what it relaxes: **The tile alone**, **Dimer, ring or chain**, or
+**Tube or sheet**. Below the choices it
+lists the design's saved setups, each loadable in one click. This screen is the one place
+the setup is chosen: its panel is headed by its name ("The tile alone", "Dimer, ring or
+chain", "Tube or sheet") and **‹ Setups** returns here.
 
 **Saved setups** (`rnatwine_run::setups`). A setup is an ordinary run config, written to
 `<design>.setups/<name>.toml` beside the design: the flags that differ from adopted, the
@@ -350,8 +600,14 @@ outside the config format, so it has no saved setup.
 
 **Tile / copies.** The kissing-loop role table lists every declared loop with its role
 (close / open / join, [assembly.md](assembly.md#kissing-loop-roles)). Loops the drawing leaves
-open come first, and the drawn-closed rest is collapsed, with a key filter. Clicking a key
-finds the loop in the view, and clicking a loop in the view finds its row. Roles can be saved
+open come first, and the drawn-closed rest is collapsed, with a key filter. Each loop is one
+short row (`ROW_H`, 28 points): its key, the role switch, an "isomer" toggle for the other
+isomer, and, when the row has room, its drawn gap ("150 nm", in the warning color when drawn
+open); a dot marks a role edited this session. The rest (the loop's ends, its gap and what
+each role does) is in the key's tooltip. Over the table a summary counts the roles ("12 loops
+· 9 close · 2 open · 1 join") and a **Set all** row sets every loop at once. Clicking a
+key finds the loop in the view, a second click centers it, and clicking a loop in the view
+finds its row. Roles can be saved
 with the design (`<name>.loops.toml`) or reverted. Below the table are the half-declared
 sites, the copy count (1 is the tile alone), ring or chain, which site each joined site pairs
 with on the next copy (`assembly_ui::Layout::partners`), and config load/save. The generated
@@ -388,6 +644,19 @@ of 11 bp is how a design is made to curve, so every length is accepted on that c
 relax shows whether it relaxes well. Kissing-loop halves, alpha kissing-loop bulges, hairpin
 loops, locked motifs, and every fixed motif a pyFuRNAce `.json` declares (tetraloops,
 aptamers...) are fixed in length.
+
+**Sliding a kissing loop.** With a nucleotide of a kissing loop selected (either half, any
+nucleotide of its hairpin loop), the card gives the pairs of the loop's own hairpin stem and of
+its partner's, and **Slide: +1 bp here** / **Slide: -1 bp here** move one pair from one stem to
+the other (`EditableDesign::slide_loop`, `adjust::Editor::slide`): the loop moves 1 bp along its
+coaxial helix, the helix between the crossovers keeps its length, and the pair moved keeps its
+bases, so the sequence's make-up is unchanged and sliding back gives the design back exactly.
+The pair moved is the one next to each loop's closing pair, so each loop keeps its closing pair.
+The loop does not jump a crossover: the stem it slides into keeps at least
+`SLIDE_MIN_STEM_PAIRS` (2) pairs, and the button that would go past that is grayed. A slide is
+one edit to undo, logged as the two length edits it is made of, so a saved design replays
+through pyFuRNAce into its `.json`. A loop that joins copies has its partner in another copy and
+does not slide; the pyFuRNAce engine does not slide loops.
 
 **Two engines.** The app edits with RNAtwine's own engine. `rnatwine adjust --engine` has
 both:
@@ -460,7 +729,7 @@ is placed from the new drawing by the rigid fit of its eight nearest kept neighb
 follows the scene into the new drawing's frame (`Camera::follow`), so the picture holds still.
 With "relax after each edit" on (the default), a relax starts from that shape at once, with
 the live view, replacing any relax still running. Its result keeps the step, the selection and
-the view. Until then the line over the view says `EDITED` rather than relaxed. A relax started
+the view. Until then the view's label says `EDITED` rather than relaxed. A relax started
 from a carried shape can reach a different minimum from one started from the drawing, so the
 result can depend on the order of the edits. Relax in Build relaxes the edited design
 from its drawing.
@@ -475,7 +744,7 @@ a stalled relax. Quick relax is a fast, approximate look at each edit. From a ca
 can settle where a relax from the drawing would go elsewhere, most often after several pairs
 are added in one place. It can also keep clashes the full relax resolves, or make some the
 full relax avoids. An energy close to the full relax's may still be a different structure.
-The line over the view says `QUICK RELAX, run #n`. When the edits are done, Relax in Build
+The view's label says `QUICK RELAX, run #n`. When the edits are done, Relax in Build
 relaxes the edited design from its drawing with every stage, and that is the
 result to use. An assembly's one-copy reference relax, from the drawing, runs every stage
 either way. So does every conformer of a junction-state search after an edit that breaks the
@@ -590,9 +859,9 @@ a dendrimer.
   is a snapshot rather than a minimum: it is never scored and never promoted to a result.
 - **Threading and determinism.** A minimization of at least `pool::POOL_MIN_NT`
   nucleotides evaluates its attached energy terms on up to `POOL_WORKERS` threads that stand
-  for the minimization (`solve::pool`). The thread count stays within half the machine's
-  hardware threads, counting its own, and within `RNATWINE_THREADS` when that is set. The app
-  has no control for it, so set it in the environment the app starts in. Each term writes into
+  for the minimization (`solve::pool`). The thread count stays within the thread budget
+  (`pool::thread_budget`): the CPU cores chosen under Settings, else `RNATWINE_THREADS` when
+  that is set, else half the machine's hardware threads, counting its own. Each term writes into
   its own zeroed buffer, and the buffers are added in the fixed serial term order. The
   summation order is therefore that of a serial evaluation, and the result is bit-identical.
   Every gradient is reduced serially: floating-point addition is not associative, and a
@@ -601,6 +870,13 @@ a dendrimer.
   the rest by stem. Both `<stem>_forces.txt` and `<stem>.txt` end in `.txt`, so a picked
   `.txt` is disambiguated by whether its stem ends in `_forces`. The error names every
   missing required file, beyond the first.
+- **A pyFuRNAce `.json`.** Open... also opens a pyFuRNAce design's `.json`. It opens as its
+  export when one (`<stem>.dat` and `<stem>.txt`) no older than the `.json` lies beside it,
+  or in the folder named after it (`adjust::json_export`). Otherwise the user's pyFuRNAce,
+  found as the Edit step finds it, draws it into that folder (`adjust::convert_json`: the
+  `.dat`, `.top`, `.txt`, its `.json`, and `_forces.txt` where pyFuRNAce can), on a thread,
+  in a second or two; the `.json` picked is never rewritten. Without pyFuRNAce the message
+  says so, with each Python tried.
 - **Sequence.** `DesignFiles::sequence` uses `io::top::read_sequence_iupac`, because the
   four-base reader returns an empty sequence for any design with a degenerate code.
 - **Relaxed `.dat`.** `write_relaxed_dat` uses the design's own `.dat` as the template: the

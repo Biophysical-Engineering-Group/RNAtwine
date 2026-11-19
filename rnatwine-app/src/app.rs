@@ -21,14 +21,14 @@ use crate::wgpu;
 use rnatwine_core::config::{Config, Flags};
 use rnatwine_core::model::AssemblySpec;
 use rnatwine_run::assembly_ui::{self, Topology};
-use rnatwine_run::breathe::{self, Breath};
+use rnatwine_run::breathe::Breath;
 use rnatwine_run::camera::{Camera, ViewPreset};
 use rnatwine_run::colour;
 use rnatwine_run::discover::{self, Loadability, Scan};
+use rnatwine_run::experiment;
 use rnatwine_run::history::{self, History};
 use rnatwine_run::knobs;
 use rnatwine_run::loader::{self, Loaded};
-use rnatwine_run::runfile::RunFile;
 use rnatwine_run::scene::{BondKind, ColourMode, FailureMode, Scene};
 use rnatwine_run::session::{
     self, AtomisticOutcome, DesignFiles, ExportSummary, SolveHandle, SolveOutcome, Solved,
@@ -36,6 +36,9 @@ use rnatwine_run::session::{
 use rnatwine_run::shown::Shown;
 
 mod adjust;
+mod compare;
+mod nt_card;
+mod runs;
 pub mod shots;
 
 /// A one-line description of a selected nucleotide.
@@ -48,11 +51,46 @@ pub(crate) const COLOUR_MENU: [ColourMode; 5] = [
     ColourMode::Displacement,
     ColourMode::Flexibility,
     ColourMode::FiveToThree,
-    ColourMode::KlRole,
+    ColourMode::Reference,
 ];
 
 /// The rail's width, points.
 const RAIL_W: f32 = 124.0;
+
+/// The windows over the 3D view, one open at a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ViewWindow {
+    Options,
+    Camera,
+}
+
+/// The keys that save the run on screen, as a tooltip names them.
+const SAVE_KEYS: &str = if cfg!(target_os = "macos") { "Cmd+S" } else { "Ctrl+S" };
+/// The radius of the count of unsaved runs on the Export step, points.
+const UNSAVED_BADGE_R: f32 = 9.5;
+/// The turntable's speed when the app starts, degrees a second.
+const TURNTABLE_DPS: f32 = 23.0;
+/// The turntable speeds offered, degrees a second.
+const TURNTABLE_RANGE: std::ops::RangeInclusive<f32> = 5.0..=90.0;
+/// Where the View options and Camera windows stand from the view's upper left (the view
+/// starts under the toolbar), points.
+const VIEW_OPTIONS_AT: egui::Vec2 = egui::vec2(12.0, 12.0);
+/// A view window's title bar, frame and the margin kept under it, points.
+const VIEW_WINDOW_CHROME_PT: f32 = 84.0;
+/// The Settings window's id, and its width, points.
+const SETTINGS_ID: &str = "settings_window";
+const SETTINGS_W: f32 = 340.0;
+/// The View options and Camera windows' ids, by which their places are read back.
+pub(crate) const VIEW_OPTIONS_ID: &str = "view_options_window";
+pub(crate) const CAMERA_ID: &str = "camera_window";
+/// The Camera window's width, points: the turntable's row (slider, readout, name) fills it.
+const CAMERA_W: f32 = 272.0;
+/// The view's label stands this far above the view's foot, points.
+const VIEW_LABEL_FOOT: f32 = 14.0;
+/// Room at the right end of a menu button for its chevron, points.
+const CHEVRON_W: f32 = 10.0;
+/// How long the settings the drawing follows must stand before it is rebuilt.
+const REDRAW_SETTLE: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// One step of the workflow: which, its name, whether it can be gone to, and why not.
 type StepRow = (Step, &'static str, bool, &'static str);
@@ -194,6 +232,16 @@ pub struct RnatwineApp {
     atomistic_geometry: session::Geometry,
     /// The import dialog, while open.
     import_ui: Option<crate::import_ui::ImportUi>,
+    /// The app's GPU, for the Export step's image.
+    gpu: Option<egui_wgpu::RenderState>,
+    /// The image's renderer, made at the first export.
+    image_gpu: Option<crate::image_export::ImageGpu>,
+    /// The image's size, a multiple of the view's, and whether its ground is transparent.
+    image_scale: u32,
+    image_transparent: bool,
+    /// A pyFuRNAce `.json` being written as a design through pyFuRNAce: its name, and the
+    /// `.dat` written or why not ([`Self::open_json`]).
+    json_open: Option<(String, std::sync::mpsc::Receiver<Result<std::path::PathBuf, String>>)>,
     /// The Results tab's "Write pyFuRNAce .json", for an imported design.
     json_button: crate::import_ui::PyfurnaceJsonButton,
     /// "Write relaxed pyFuRNAce .json" on the Results tab.
@@ -312,6 +360,12 @@ pub struct RnatwineApp {
     /// they could not be had. Computed only once something asks ([`Self::poll_flex`]).
     flex: Option<(u64, Result<session::Flexibility, String>)>,
     flex_job: Option<FlexJob>,
+    /// The reference compared with, and its comparison (Inspect > Compare).
+    exp_ref: Option<RefCompare>,
+    /// The view's lighting (Camera), for the session only.
+    view_light: theme::ViewLight,
+    /// A reference being read.
+    reference_open: Option<RefOpen>,
     /// A PDB of the current solve written before its flexibility was known: its B-factor
     /// column is filled in when that lands.
     flex_pdb: Option<std::path::PathBuf>,
@@ -326,6 +380,17 @@ pub struct RnatwineApp {
     handle_spots: Vec<(String, egui::Pos2)>,
     /// Where the 3D view was drawn last frame, points.
     view_rect: egui::Rect,
+    /// The nucleotide under the pointer, and its base where known.
+    hover: Option<u32>,
+    hover_base: Option<char>,
+    /// Where the atom clicked is drawn (nm, the view's frame), in the full-atom view.
+    picked_atom: Option<[f32; 3]>,
+    /// Where the card's Center is gliding the camera's target.
+    glide_to: Option<[f32; 3]>,
+    /// The design's sequence, read from its `.top` once, keyed by that file.
+    seq_cache: Option<(Option<std::path::PathBuf>, Vec<char>)>,
+    /// What the card says about the selected nucleotide.
+    nt_report: Option<crate::inspect::NtReport>,
     /// Whether the twine model is written with its fibres, or as smooth plies.
     mesh_fibres: bool,
     /// The Open page's search text, and each scanned design's count of saved setups.
@@ -346,11 +411,25 @@ pub struct RnatwineApp {
     /// The relax started from the Build page that is running: when it began, what it is
     /// (design, what is relaxed, nucleotides in all) and the time expected of it.
     relax_clock: Option<(std::time::Instant, crate::estimate::Record, crate::estimate::Expect)>,
-    /// The relax in progress, for the bar: its stage, the gradient the stage began at, and
-    /// the farthest its gauge has come.
-    gauge: (String, f64, f32),
+    /// The relax in progress, for the bar: its stage, the gradient the stage began at, the
+    /// farthest the stage's gauge has come, and the farthest the whole run has come
+    /// ([`rnatwine_run::progress`]).
+    gauge: (String, f64, f32, f32),
     /// Turn the view slowly about the vertical.
     turntable: bool,
+    /// The turntable's speed, degrees a second.
+    turntable_dps: f32,
+    /// The Camera window is open.
+    camera_dialog: bool,
+    /// Each run's run file, an earlier run's case rebuilt for its exports, a run file being
+    /// reopened ([`runs`]).
+    runs: runs::RunsState,
+    /// The Settings window is open.
+    settings_open: bool,
+    /// The flags and loop roles the drawing on screen was built under ([`Self::drawing_sig`]).
+    drawn_under: String,
+    /// The settings the drawing is waiting to follow, and since when they have stood.
+    redraw_at: Option<(std::time::Instant, String)>,
 }
 
 /// A thermal spread being computed on a worker thread, for the solve `serial`.
@@ -358,6 +437,37 @@ struct FlexJob {
     serial: u64,
     rx: std::sync::mpsc::Receiver<Result<session::Flexibility, String>>,
 }
+
+/// A reference opened in Inspect > Compare, and the comparison of the relaxed run on screen
+/// with it (`app/compare.rs`).
+struct RefCompare {
+    /// What it is called: the file's name, or `run #2`.
+    label: String,
+    /// The run of this session it is, by history id.
+    run: Option<usize>,
+    /// The design it was opened for: another design drops it.
+    design: String,
+    reference: Arc<experiment::Reference>,
+    /// A map's contour, as a multiple of the model's molecular volume.
+    enclose: f64,
+    /// The comparison, with the run (history id) and contour it was made for, or why there is
+    /// none.
+    result: Option<(usize, f64, Result<experiment::Comparison, String>)>,
+    job: Option<RefJob>,
+    /// Draw the reference over the model.
+    overlay: bool,
+}
+
+/// A comparison on a worker thread, for the run and contour it was started with.
+struct RefJob {
+    run: usize,
+    enclose: f64,
+    rx: std::sync::mpsc::Receiver<Result<experiment::Comparison, String>>,
+}
+
+/// A reference file being read on a worker thread.
+type RefOpen =
+    std::sync::mpsc::Receiver<Result<(std::path::PathBuf, experiment::Reference), String>>;
 
 /// Why a full-atom build is running.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -443,7 +553,8 @@ impl AssemblyState {
 /// The steps of the app, in the order a design goes through them; the rail shows them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
-    /// The library and folder browser, opening a file, importing a structure.
+    /// The library and folder browser, and opening one file of any kind: a design, a
+    /// structure to import, a saved run.
     Open,
     /// What to build from the design (the tile, copies, a lattice), its loops' roles, and
     /// the relax.
@@ -454,7 +565,7 @@ enum Step {
     /// Length edits: base pairs and nucleotides added or removed at the selected
     /// nucleotide, each relaxed from the shape on screen.
     Edit,
-    /// Saving the run and writing structures.
+    /// This session's runs, each saved as solved, and the run on screen's structures.
     Export,
 }
 
@@ -463,7 +574,7 @@ enum Step {
 enum InspectPage {
     Results,
     Runs,
-    /// The model against a deposited structure.
+    /// The run on screen against a structure, a density map or another run.
     Experiment,
 }
 
@@ -485,11 +596,17 @@ impl RnatwineApp {
         rs.renderer.write().callback_resources.insert(GpuState { renderer });
 
         let mut app = Self::blank();
+        app.gpu = Some(rs.clone());
         app.timings = crate::estimate::Timings::load_from(crate::estimate::Timings::path());
 
         // The last folder scanned, else the repository's design library. A remembered folder
         // that has since been deleted or unmounted is passed over silently.
         app.prefs = Prefs::load();
+        app.view.plain_twine = app.prefs.plain_twine;
+        // The CPU cores relaxes draw on, as set in Settings (else half the cores).
+        if let Some(n) = app.prefs.cpu_cores {
+            rnatwine_core::solve::pool::set_thread_cap(n);
+        }
         app.library = crate::prefs::repo_library();
         let start =
             app.prefs.last_folder.clone().filter(|d| d.is_dir()).or_else(|| app.library.clone());
@@ -519,6 +636,11 @@ impl RnatwineApp {
             atomistic_geometry: session::Geometry::Relaxed,
             atomistic_job: None,
             import_ui: None,
+            json_open: None,
+            gpu: None,
+            image_gpu: None,
+            image_scale: 2,
+            image_transparent: false,
             json_button: crate::import_ui::PyfurnaceJsonButton::default(),
             relaxed_json_button: crate::import_ui::PyfurnaceJsonButton::default(),
             atomistic_intent: AtomisticIntent::View,
@@ -577,6 +699,9 @@ impl RnatwineApp {
             solved_run: None,
             flex: None,
             flex_job: None,
+            exp_ref: None,
+            view_light: theme::ViewLight::default(),
+            reference_open: None,
             flex_pdb: None,
             breathing: false,
             breath: Breath::default(),
@@ -584,6 +709,12 @@ impl RnatwineApp {
             breath_held: 0,
             handle_spots: Vec::new(),
             view_rect: egui::Rect::NOTHING,
+            hover: None,
+            hover_base: None,
+            picked_atom: None,
+            glide_to: None,
+            seq_cache: None,
+            nt_report: None,
             mesh_fibres: true,
             open_filter: String::new(),
             open_setups: Vec::new(),
@@ -593,8 +724,14 @@ impl RnatwineApp {
             rail_overlap: 0.0,
             timings: crate::estimate::Timings::load_from(None),
             relax_clock: None,
-            gauge: (String::new(), 0.0, 0.0),
+            gauge: (String::new(), 0.0, 0.0, 0.0),
             turntable: false,
+            turntable_dps: TURNTABLE_DPS,
+            camera_dialog: false,
+            runs: runs::RunsState::default(),
+            settings_open: false,
+            drawn_under: String::new(),
+            redraw_at: None,
         }
     }
 
@@ -796,44 +933,70 @@ impl RnatwineApp {
         }
     }
 
-    /// Open a file dialog and adopt whatever design the pick belongs to.
-    /// Any one file of the triple works; [`DesignFiles::discover`] finds the rest.
-    fn open_dialog(&mut self) {
-        let Some(p) = rfd::FileDialog::new()
-            .add_filter("oxDNA configuration", &["dat"])
-            .add_filter("any design file", &["dat", "txt", "top"])
-            .set_title("Open a design")
-            .pick_file()
-        else {
+    /// Open the pyFuRNAce design `json`: as its export when one no older than it is beside
+    /// it or in its folder, else written as a design into that folder through the user's
+    /// pyFuRNAce, on a thread ([`rnatwine_run::adjust::convert_json`]).
+    fn open_json(&mut self, json: &std::path::Path) {
+        use rnatwine_run::adjust as adj;
+        if let Some(dat) = adj::json_export(json) {
+            self.adopt(&dat);
             return;
-        };
-        self.adopt(&p);
+        }
+        let name = json.file_name().map_or_else(String::new, |n| n.to_string_lossy().into());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (json, configured) = (json.to_path_buf(), self.prefs.pyfurnace_python.clone());
+        std::thread::spawn(move || {
+            let r = match adj::find_pyfurnace(configured.as_deref()) {
+                (Some(found), _) => {
+                    adj::convert_json(&found.python, &json).map_err(|e| format!("{e:#}"))
+                }
+                (None, tried) => Err(format!(
+                    "Opening a pyFuRNAce .json needs pyFuRNAce, which draws the design in 3D, \
+                     and none was found. Name its Python under Edit, \"Where pyFuRNAce is\", \
+                     or open the design's .dat exported from pyFuRNAce. Tried:\n{}",
+                    tried
+                        .iter()
+                        .map(|(p, why)| format!("{}: {why}", p.display()))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                )),
+            };
+            let _ = tx.send(r);
+        });
+        self.status = format!("{name}: drawing it through pyFuRNAce...");
+        self.load_error = None;
+        self.json_open = Some((name, rx));
     }
 
-    /// Pick a structure or an oxRNA configuration and open the import dialog on it.
-    fn import_dialog(&mut self) {
-        let Some(p) = rfd::FileDialog::new()
-            .add_filter("PDB or mmCIF", &["pdb", "cif", "mmcif", "ent"])
-            .add_filter("oxRNA configuration (a .top beside it)", &["dat", "oxdna"])
-            .set_title("Import a structure")
-            .pick_file()
-        else {
-            return;
-        };
-        match rnatwine_run::import::Input::from_paths(&[p]) {
-            Ok(input) => {
-                let mut d = crate::import_ui::ImportUi::start(input);
-                d.python.clone_from(&self.prefs.pyfurnace_python);
-                self.import_ui = Some(d);
+    /// Once per frame: the pyFuRNAce `.json` being written as a design, and its result.
+    fn poll_json_open(&mut self, ctx: &egui::Context) {
+        let Some((name, rx)) = &self.json_open else { return };
+        match rx.try_recv() {
+            Ok(Ok(dat)) => {
+                self.json_open = None;
+                self.adopt(&dat);
             }
-            Err(e) => {
-                self.load_error = Some(format!("{e:#}"));
-                self.status = "import failed".into();
+            Ok(Err(e)) => {
+                self.status = format!("{name}: not opened");
+                self.load_error = Some(e);
+                self.json_open = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.status = format!("{name}: not opened");
+                self.load_error = Some("the pyFuRNAce conversion stopped".into());
+                self.json_open = None;
             }
         }
     }
 
     fn adopt(&mut self, path: &std::path::Path) {
+        if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")) {
+            self.open_json(path);
+            return;
+        }
         match DesignFiles::discover(path) {
             Ok(f) => {
                 let seq = f.sequence();
@@ -943,7 +1106,13 @@ impl RnatwineApp {
     /// Rebuilds the scene from the stored coordinates and report, reusing the case
     /// from the current `solved` (valid only until `History::clear` runs on design
     /// change). A run whose coordinates do not fit the current case is refused.
+    /// A run solved under another model (flags beyond the start's, assembly, junction state,
+    /// loop roles) is shown on its own case, restored from its record.
     fn show_run(&mut self, id: usize) {
+        if !self.shares_latest_case(id) {
+            self.show_run_restored(id);
+            return;
+        }
         let Some(e) = self.history.get(id).cloned() else {
             return;
         };
@@ -1053,6 +1222,7 @@ impl RnatwineApp {
             s.solve_s,
             self.history.len()
         );
+        self.runs_adopted(id, &s);
         let copies = s.case.assembly.as_ref().map_or(1, |a| a.copies);
         // Whether the start-up stages were skipped: the header calls the result approximate.
         let quick = s.state.quick_start;
@@ -1184,9 +1354,9 @@ impl RnatwineApp {
         }
     }
 
-    /// The design panel: pick files, see what was found, solve, save, export.
+    /// The Open step's buttons: the library, a folder, one file of any kind it reads.
     fn open_buttons(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "Open a design");
+        theme::section(ui, "Open");
         ui.horizontal_wrapped(|ui| {
             if let Some(lib) = self.library.clone() {
                 if ui
@@ -1207,26 +1377,24 @@ impl RnatwineApp {
             {
                 self.open_folder_dialog();
             }
-            // Opening one file of a triple works directly, without needing a folder
-            // of its peers.
             if ui
-                .button("File...")
-                .on_hover_text("Open one design: pick its .dat, .txt or _forces.txt.")
-                .clicked()
-            {
-                self.open_dialog();
-            }
-            if ui
-                .button("Import structure...")
+                .button("Open...")
                 .on_hover_text(
-                    "Import a PDB, mmCIF or oxRNA structure as a design. Its pairs, \
-                         kissing loops and locked regions are found for you to review.",
+                    "Open one file: a design, a structure to import, or a saved run, told \
+                     apart by its type and the files beside it.",
                 )
                 .clicked()
             {
-                self.import_dialog();
+                self.open_any_dialog();
             }
         });
+        Self::open_formats(ui);
+        if let Some(line) = self.opening_line() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(line);
+            });
+        }
         // The registry picker. Empty unless `RNATWINE_DESIGNS` names a folder of
         // designs; the folder browser above is the way in otherwise.
         let known = loader::names();
@@ -1354,7 +1522,8 @@ impl RnatwineApp {
                 if let Some((_, e)) = self.relax_expect() {
                     ui.label(RichText::new(crate::estimate::ahead_line(&e)).color(dim))
                         .on_hover_text(
-                            "From this computer's earlier relaxes, or from the design's size.",
+                            "From this computer's earlier relaxes of this setup, or the range the paper's \
+                             relaxations of this size took.",
                         );
                 }
                 if !knobs::is_adopted(&self.flags) {
@@ -1387,15 +1556,25 @@ impl RnatwineApp {
             std::iter::once(s.line()).chain(done).collect()
         });
         if let Some(art) = &self.art {
-            art.bar(ui, self.gauge.2)
-                .on_hover_text("How far the gradient has fallen toward its stop in this stage.");
+            art.bar(ui, self.gauge.3).on_hover_text(format!(
+                "{:.0}% of the relax: each stage and part by its usual share of the time, the \
+                 running stage by the fall of its gradient. A stage or part that does not run \
+                 is skipped.",
+                100.0 * self.gauge.3
+            ));
         }
-        let title = match (stopping, stage.is_empty()) {
+        // What is relaxing, then the stage it is at: "bent-copy starts: 2 of 7 relaxed, 7 at
+        // once" over "final relax".
+        let (what, at) = stage.split_once(" \u{b7} ").unwrap_or((stage.as_str(), ""));
+        let title = match (stopping, what.is_empty()) {
             (true, _) => "Stopping...".to_string(),
             (false, true) => "Relaxing".to_string(),
-            (false, false) => format!("Relaxing: {stage}"),
+            (false, false) => format!("Relaxing: {what}"),
         };
         ui.label(RichText::new(title).strong());
+        if !at.is_empty() && !stopping {
+            ui.label(RichText::new(at).color(dim));
+        }
         if let Some((began, _, e)) = &self.relax_clock {
             let line = crate::estimate::progress_line(began.elapsed().as_secs_f64(), e);
             ui.label(RichText::new(line).color(dim));
@@ -1454,7 +1633,7 @@ impl RnatwineApp {
         Some((crate::estimate::Record { design, what, nt, seconds: 0.0 }, e))
     }
 
-    /// Saving the run and exporting structures: the Results tab.
+    /// The Export step: this session's runs, then the structures of the run on screen.
     fn export_panel(&mut self, ui: &mut egui::Ui) {
         // An imported design's pyFuRNAce blueprint needs no relax, only the design.
         let import = self
@@ -1468,130 +1647,9 @@ impl RnatwineApp {
             self.json_button.show(ui, &dat, python.as_deref(), true);
             ui.separator();
         }
-        let Some(solved) = &self.solved else {
-            ui.label("Relax the design to save or export it.");
-            return;
-        };
-        theme::section(ui, "Save and export");
-        if ui.button("Save run (.rtrun)").clicked() {
-            if let Some(p) = rfd::FileDialog::new()
-                .add_filter("RNAtwine run", &["rtrun"])
-                .set_file_name(format!("{}.rtrun", solved.files.name))
-                .save_file()
-            {
-                match solved.to_runfile(self.reference.clone()).save(&p) {
-                    Ok(()) => {
-                        self.saved_runs.extend(self.solved_run);
-                        self.status = format!("run saved to {}", p.display());
-                    }
-                    Err(e) => self.load_error = Some(format!("{e:#}")),
-                }
-            }
-        }
-        if ui.button("Load run (.rtrun)").clicked() {
-            if let Some(p) =
-                rfd::FileDialog::new().add_filter("RNAtwine run", &["rtrun"]).pick_file()
-            {
-                match RunFile::load(&p) {
-                    Ok(r) => {
-                        self.status = format!(
-                            "{}: {} nt, E = {:.6}, {} (read from its run file)",
-                            r.design,
-                            r.summary.n_nt,
-                            r.summary.energy,
-                            r.summary.termination_label()
-                        );
-                    }
-                    Err(e) => self.load_error = Some(format!("{e:#}")),
-                }
-            }
-        }
-        if ui.button("Write relaxed .dat").clicked() {
-            if let Some(p) = rfd::FileDialog::new()
-                .add_filter("oxDNA configuration", &["dat"])
-                .set_file_name(format!("{}.relaxed.dat", solved.files.name))
-                .save_file()
-            {
-                match session::write_relaxed_dat(solved, &p) {
-                    Ok(top) => {
-                        self.status = match top {
-                            Some(t) => format!(
-                                "relaxed .dat written to {}, its topology to {}",
-                                p.display(),
-                                t.display()
-                            ),
-                            None => format!("relaxed .dat written to {}", p.display()),
-                        };
-                    }
-                    Err(e) => self.load_error = Some(format!("{e:#}")),
-                }
-            }
-        }
-        {
-            let python = self.prefs.pyfurnace_python.clone();
-            self.relaxed_json_button.show_relaxed(ui, solved, python.as_deref());
-        }
-        // Writes the structure the 3D view already holds when that structure is
-        // current, and otherwise builds one and writes that. Either way the pipeline
-        // runs at most once per set of coordinates, not once per button.
-        // The wording only, so it reads the cheap fact. The authoritative check — the
-        // key, which re-resolves the sequence from disk — runs once, in
-        // `start_atomistic`, not once per frame.
-        let cached = self.atoms.get(self.atoms_geometry()).is_some();
-        ui.label(
-            RichText::new(format!(
-                "Atoms of the {} structure, as chosen over the view.",
-                geometry_word(self.atoms_geometry())
-            ))
-            .small(),
-        );
-        let export = ui
-            .button(format!("Export full-atom PDB ({})", geometry_word(self.atoms_geometry())))
-            .on_hover_text(if cached {
-                "Writes the full-atom structure already built for this run."
-            } else {
-                "Builds the full-atom structure, shows it and writes it."
-            })
-            .clicked();
-        if export {
-            let name = solved.files.name.clone();
-            if let Some(p) = rfd::FileDialog::new()
-                .add_filter("PDB", &["pdb"])
-                .set_file_name(match self.atoms_geometry() {
-                    session::Geometry::Built => format!("{name}.initial.pdb"),
-                    session::Geometry::Relaxed => format!("{name}.pdb"),
-                })
-                .save_file()
-            {
-                self.start_atomistic(AtomisticIntent::Export(p));
-            }
-        }
-        if let Some(e) = &self.last_export {
-            ui.separator();
-            // All four numbers together: a torn backbone has the same atom count as a
-            // correct structure.
-            egui::Grid::new("export").striped(true).show(ui, |ui| {
-                ui.label("atoms");
-                ui.label(e.n_atoms.to_string());
-                ui.end_row();
-                ui.label("backbone in-tolerance");
-                ui.label(
-                    RichText::new(format!("{:.4}", e.in_tolerance)).color(
-                        if e.in_tolerance < 0.90 { theme::alert(ui) } else { theme::good(ui) },
-                    ),
-                );
-                ui.end_row();
-                ui.label("median O3'-P (A)");
-                ui.label(format!("{:.3}", e.median_o3p_ang));
-                ui.end_row();
-                ui.label("backbone defects");
-                ui.label(e.n_defects.to_string());
-                ui.end_row();
-                ui.label("sequence");
-                ui.label(&e.seq_source);
-                ui.end_row();
-            });
-        }
+        self.runs_list(ui);
+        ui.separator();
+        self.structures(ui);
     }
 
     /// Start a full-atom build on a worker thread, unless one is current already.
@@ -1733,10 +1791,12 @@ impl RnatwineApp {
         let have = matches!(&self.flex, Some((serial, _)) if *serial == self.solve_serial);
         let (true, false, None, Some(s)) = (wanted, have, &self.job, &self.solved) else { return };
         let (model, pos) = (s.case.model.clone(), s.pos.clone());
+        let copies = s.case.assembly.as_ref().map_or(1, |p| p.copies);
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             // A closed channel means another solve replaced this one meanwhile.
-            let _ = tx.send(session::flexibility(model, &pos).map_err(|e| format!("{e:#}")));
+            let f = session::flexibility(model, &pos, copies).map_err(|e| format!("{e:#}"));
+            let _ = tx.send(f);
         });
         self.flex_job = Some(FlexJob { serial: self.solve_serial, rx });
     }
@@ -1806,26 +1866,32 @@ impl RnatwineApp {
         self.breath_held = held;
     }
 
-    /// Follow the relax in progress for the bar: the gauge starts again with each stage and
-    /// never runs back within one.
+    /// Follow the relax in progress for the bar: the stage's gauge starts again with each
+    /// stage and never runs back within one; the run's, every part, fold and stage counted
+    /// with the stage's gauge, never runs back at all.
     fn track_gauge(&mut self) {
         let Some(job) = &self.job else {
-            self.gauge = (String::new(), 0.0, 0.0);
+            self.gauge = (String::new(), 0.0, 0.0, 0.0);
             return;
         };
         let Some(p) = job.last else { return };
         let phase = job.phase();
         if phase != self.gauge.0 || self.gauge.1 <= 0.0 {
-            self.gauge = (phase, p.grad_inf, 0.0);
+            self.gauge = (phase, p.grad_inf, 0.0, self.gauge.3);
         }
         let stop = rnatwine_core::solve::lbfgs::GRAD_STOP_PN;
         let now = crate::twine_ui::gauge(self.gauge.1, p.grad_inf, stop);
         self.gauge.2 = self.gauge.2.max(now);
+        self.gauge.3 = self.gauge.3.max(job.progress(self.gauge.2));
     }
 
-    /// Whether something is being computed: a relax, a full-atom build or a drawing.
+    /// Whether something is being computed: a relax, a full-atom build, a drawing, or an
+    /// earlier run's case or PDB.
     fn busy(&self) -> bool {
-        self.job.is_some() || self.atomistic_job.is_some() || self.drawing.is_some()
+        self.job.is_some()
+            || self.atomistic_job.is_some()
+            || self.drawing.is_some()
+            || self.runs.busy()
     }
 
     /// The turntable: a slow turn about the vertical.
@@ -1834,25 +1900,33 @@ impl RnatwineApp {
             return;
         }
         let dt = ctx.input(|i| i.unstable_dt).clamp(1e-4, 1.0);
-        self.camera.orbit(0.4 * dt, 0.0);
+        self.camera.orbit(self.turntable_dps.to_radians() * dt, 0.0);
         ctx.request_repaint();
     }
 
-    /// For an assembly on screen (`n_nt` nucleotides), each copy's first nucleotide and the
-    /// twine it is drawn in when nothing is mapped onto the strands: copies joined to each
-    /// other differ, starting from the twine chosen. Empty for a lone tile.
-    fn twine_by_copy(&self, n_nt: usize) -> Vec<(usize, [f32; 3])> {
-        let plan = self.solved.as_ref().and_then(|s| s.case.assembly.as_ref());
-        let Some(plan) = plan.filter(|p| p.copies > 1 && p.layout.range(p.copies - 1).end == n_nt)
-        else {
+    /// The plain colours of the twine style (`twine`) or the coarse one, and the one chosen.
+    fn plains(&self, twine: bool) -> (&'static [(&'static str, u32)], [f32; 3]) {
+        if twine {
+            (&colour::TWINES, self.view.twine)
+        } else {
+            (&colour::PLAINS, self.view.coarse)
+        }
+    }
+
+    /// For an assembly in `scene` (drawn, relaxing or relaxed), each copy's first nucleotide
+    /// and the plain colour of the twine style (`twine`) or the coarse one it is drawn in:
+    /// copies joined to each other differ, starting from the colour chosen. Empty for a lone
+    /// tile, or when the copies are not to alternate.
+    fn plain_by_copy(&self, scene: &Scene, twine: bool) -> Vec<(usize, [f32; 3])> {
+        if !self.view.alternate_copies || scene.copy_starts.len() < 2 {
             return Vec::new();
-        };
-        let chosen = colour::TWINES.iter().position(|t| colour::srgb_hex(t.1) == self.view.twine);
-        let joined: Vec<(usize, usize)> = plan.joins.iter().map(|j| (j.a.copy, j.b.copy)).collect();
-        colour::twine_of_copies(chosen.unwrap_or(0), plan.copies, &joined)
+        }
+        let (list, chosen) = self.plains(twine);
+        let first = list.iter().position(|t| colour::srgb_hex(t.1) == chosen).unwrap_or(0);
+        colour::cycle_of_copies(first, scene.copy_starts.len(), &scene.copy_joins, list.len())
             .into_iter()
-            .enumerate()
-            .map(|(k, t)| (plan.layout.range(k).start, colour::srgb_hex(colour::TWINES[t].1)))
+            .zip(&scene.copy_starts)
+            .map(|(t, &start)| (start, colour::srgb_hex(list[t].1)))
             .collect()
     }
 
@@ -1990,17 +2064,25 @@ impl RnatwineApp {
             }
             return;
         }
+        // What is being set up, named as on the setups list, which is the one place it is
+        // chosen: the button goes back there. (Dendrimer growth is not offered in this release,
+        // `rnatwine grow` has it; a saved setup that asks for it still opens its panel.)
         ui.horizontal(|ui| {
-            if ui.button("\u{2039}  Setups").on_hover_text("Back to the list of setups.").clicked()
+            if ui
+                .button("\u{2039}  Setups")
+                .on_hover_text("Back to the setups: the tile alone, copies, or a tube or sheet.")
+                .clicked()
             {
                 self.assemble_started = false;
             }
-            // Dendrimer growth is not offered in this release (`rnatwine grow` has it); a
-            // saved setup that asks for it still opens its panel.
-            theme::segmented(ui, |ui| {
-                ui.selectable_value(&mut self.assemble_mode, AssembleMode::Copies, "Tile / copies");
-                ui.selectable_value(&mut self.assemble_mode, AssembleMode::Lattice, "Tube / sheet");
-            });
+            let title = match self.assemble_mode {
+                AssembleMode::Copies if self.assembly.layout.copies <= 1 => "The tile alone",
+                AssembleMode::Copies => "Dimer, ring or chain",
+                AssembleMode::Lattice => "Tube or sheet",
+                AssembleMode::Dendrimer => "Dendrimer growth",
+            };
+            let pal = theme::of(ui);
+            ui.label(RichText::new(title).heading().strong().color(pal.text_strong));
         });
         let can_save = match self.assemble_mode {
             AssembleMode::Dendrimer => Err("Dendrimer growth cannot be saved as a setup."),
@@ -2772,18 +2854,52 @@ impl RnatwineApp {
         }
     }
 
+    /// The drawing on screen, before any relax, follows the flags and loop roles it is built
+    /// under: rebuilt on a worker a moment after they change ([`REDRAW_SETTLE`]), never while
+    /// a relax or another build runs. The design's own choices (an other isomer) stay.
+    /// (Formerly a Drawing button rebuilt it and cleared the other-isomer choices.)
+    ///
     /// Show the design as pyFuRNAce drew it, unrelaxed, built under the current flags and
     /// loop roles. Earlier runs stay in the runs list.
-    fn reset_to_drawing(&mut self) {
+    fn follow_drawing(&mut self, ctx: &egui::Context) {
+        let now = self.drawing_sig();
+        let stale = matches!(self.shown, Some(Shown::Initial { .. }))
+            && self.drawing.is_none()
+            && self.job.is_none()
+            && !self.drawn_under.is_empty()
+            && self.drawn_under != now;
+        if !stale {
+            self.redraw_at = None;
+            return;
+        }
+        // A burst of edits builds once, from the last.
+        match &self.redraw_at {
+            Some((since, sig)) if *sig == now => {
+                let waited = since.elapsed();
+                if waited < REDRAW_SETTLE {
+                    ctx.request_repaint_after(REDRAW_SETTLE - waited);
+                    return;
+                }
+            }
+            _ => {
+                self.redraw_at = Some((std::time::Instant::now(), now));
+                ctx.request_repaint_after(REDRAW_SETTLE);
+                return;
+            }
+        }
+        self.redraw_at = None;
         let name = self.files.as_ref().map(|f| f.name.clone()).unwrap_or_default();
-        // The drawing has every clasp in its drawn isomer: the other-isomer choices go.
-        let had = std::mem::take(&mut self.flags.clasp_isomer_other);
-        self.status = if had.trim().is_empty() {
-            format!("{name}: building the drawing...")
-        } else {
-            format!("{name}: other-isomer choice ({had}) cleared; building the drawing...")
-        };
+        self.status = format!("{name}: settings changed; building the drawing...");
         self.show_drawing(false, true);
+    }
+
+    /// The flags and loop roles a drawing is built under: what the drawing on screen follows.
+    fn drawing_sig(&self) -> String {
+        format!(
+            "{}|{:?}",
+            knobs::to_config_toml(&self.flags),
+            self.files.as_ref().map(|f| &f.roles)
+        )
     }
 
     /// Build the open design as drawn, under the current flags and loop roles, on a worker
@@ -2802,8 +2918,14 @@ impl RnatwineApp {
             // A closed channel means the design was closed or replaced meanwhile.
             let _ = tx.send(r);
         });
-        self.drawing =
-            Some(DrawingJob { name, frame_camera, reset, settings: self.settings_sig(), rx });
+        self.drawing = Some(DrawingJob {
+            name,
+            frame_camera,
+            reset,
+            settings: self.settings_sig(),
+            drawn: self.drawing_sig(),
+            rx,
+        });
     }
 
     /// Draw a finished drawing build. One for a design no longer open is dropped.
@@ -2826,6 +2948,7 @@ impl RnatwineApp {
                     self.camera = Camera::framing(&l.scene.bounds, 42_f32.to_radians());
                 }
                 self.loaded = Some(l);
+                self.drawn_under = d.drawn;
                 self.solved = None;
                 self.atoms.clear();
                 self.selection = None;
@@ -2847,7 +2970,11 @@ impl RnatwineApp {
                     self.status.push_str(&format!("; as drawn (built in {t:.2} s)"));
                 }
             }
-            Err(e) if d.reset => self.load_error = Some(format!("reset: {e}")),
+            Err(e) if d.reset => {
+                self.load_error = Some(format!("the drawing could not be rebuilt: {e}"));
+                // Not tried again until the settings change again.
+                self.drawn_under = d.drawn;
+            }
             Err(e) => {
                 self.loaded = None;
                 self.shown = None;
@@ -3037,7 +3164,7 @@ impl RnatwineApp {
         self.draw_state.mark_dirty();
     }
 
-    /// The line saying what the viewport is drawing, over its top left corner.
+    /// The line saying what the viewport is drawing, over its lower left corner.
     fn paint_view_label(&self, ui: &egui::Ui, rect: egui::Rect) {
         let Some(s) = &self.shown else { return };
         let mut text = s.label(&self.settings_sig());
@@ -3045,19 +3172,15 @@ impl RnatwineApp {
             text.push_str(&format!("  |  full atom, {}", geometry_word(self.atoms_geometry())));
         }
         if self.breath_offsets.is_some() {
-            text.push_str(&format!(
-                "  |  breathing, x{} at {:.0} K",
-                self.breath.gain, self.breath.kelvin
-            ));
-            if self.breath_held > 0 {
-                text.push_str(&format!("; {} floppy mode(s) limited", self.breath_held));
-            }
+            text.push_str(&format!("  |  thermal motion, {:.0}%", 100.0 * self.breath.gain));
         }
         let pal = theme::of(ui);
         let colour = if s.provisional() { pal.gold_text } else { pal.text };
         let painter = ui.painter_at(rect);
         let galley = painter.layout_no_wrap(text, egui::FontId::proportional(16.0), colour);
-        let at = rect.left_top() + egui::vec2(12.0, 10.0);
+        // Along the foot of the view, level with the Relax strip's bar; the top is the
+        // toolbar's.
+        let at = egui::pos2(rect.left() + 12.0, rect.bottom() - VIEW_LABEL_FOOT - galley.size().y);
         let bg = egui::Rect::from_min_size(
             at - egui::vec2(7.0, 4.0),
             galley.size() + egui::vec2(14.0, 8.0),
@@ -3541,8 +3664,9 @@ impl RnatwineApp {
                 _ => scene.flexibility_caveat(),
             }),
             ColourMode::FiveToThree => {
-                Some("Each strand from its 5' end (blue) to its 3' end (gold).".to_string())
+                Some("Position along each strand: 5' blue, 3' gold.".to_string())
             }
+            ColourMode::Reference => Some(self.reference_caption()),
             _ => None,
         };
         if let Some(c) = caption {
@@ -3550,87 +3674,148 @@ impl RnatwineApp {
             ui.add_space(4.0);
         }
 
-        let mut handles = !self.loop_ui.hide_labels;
-        if ui
-            .checkbox(&mut handles, "kissing-loop handles")
-            .on_hover_text("The numbered handles on the kissing loops, over the view.")
-            .changed()
-        {
-            self.loop_ui.hide_labels = !handles;
-        }
-
-        // Full-atom controls, shown only when that representation is active.
+        // The model: the same rows in every view, each meaning that view's own.
+        ui.separator();
+        let (model, size_hint) = match self.representation {
+            Representation::Coarse => ("Coarse", "Nucleotide sphere radius."),
+            Representation::Twine => ("Twine", "Tube thickness, relative to the default."),
+            Representation::Atomistic => ("Full atom", "Atom size, relative to the default."),
+        };
+        ui.label(RichText::new(model).strong());
+        let mut vdirty = false;
+        egui::Grid::new("view_model_rows").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+            ui.label("size");
+            let r = match self.representation {
+                Representation::Coarse => ui.add(
+                    egui::Slider::new(&mut self.view.sphere_radius, 0.05..=0.40)
+                        .suffix(" nm")
+                        .fixed_decimals(2),
+                ),
+                Representation::Twine => ui.add(
+                    egui::Slider::new(&mut self.view.twine_width, 0.4..=1.6)
+                        .suffix("\u{d7}")
+                        .fixed_decimals(2),
+                ),
+                Representation::Atomistic => ui.add(
+                    egui::Slider::new(&mut self.atom_ball_scale, 0.25..=2.5)
+                        .suffix("\u{d7}")
+                        .fixed_decimals(2),
+                ),
+            };
+            vdirty |= r.on_hover_text(size_hint).changed();
+            ui.end_row();
+            ui.label("style");
+            match self.representation {
+                Representation::Coarse => {
+                    ui.label(RichText::new("spheres and rods").color(dim));
+                }
+                Representation::Twine => {
+                    let mut plain = self.view.plain_twine;
+                    theme::segmented(ui, |ui| {
+                        ui.selectable_value(&mut plain, false, "rope")
+                            .on_hover_text("Laid plies and fibres.");
+                        ui.selectable_value(&mut plain, true, "tube")
+                            .on_hover_text("A smooth tube along each strand.");
+                    });
+                    if plain != self.view.plain_twine {
+                        self.view.plain_twine = plain;
+                        self.prefs.plain_twine = plain;
+                        self.prefs.save();
+                        vdirty = true;
+                    }
+                }
+                Representation::Atomistic => {
+                    theme::segmented(ui, |ui| {
+                        for (c, name) in [
+                            (crate::atomistic::AtomColouring::Element, "element"),
+                            (crate::atomistic::AtomColouring::Residue, "nucleotide"),
+                        ] {
+                            vdirty |=
+                                ui.selectable_value(&mut self.atom_colouring, c, name).changed();
+                        }
+                    });
+                }
+            }
+            ui.end_row();
+        });
         if self.representation == Representation::Atomistic {
-            ui.separator();
-            ui.label(RichText::new("Full atom").strong());
             if let Some(n) = &self.atomistic_note {
                 ui.label(RichText::new(n).small().color(dim));
             }
-            let mut adirty = false;
-            ui.horizontal(|ui| {
-                ui.label("color by");
-                for (c, name) in [
-                    (crate::atomistic::AtomColouring::Element, "element"),
-                    (crate::atomistic::AtomColouring::Residue, "nucleotide"),
-                ] {
-                    adirty |= ui.selectable_value(&mut self.atom_colouring, c, name).changed();
-                }
-            });
-            adirty |= ui
-                .add(egui::Slider::new(&mut self.atom_ball_scale, 0.25..=2.5).text("atom size"))
-                .changed();
-            if adirty {
-                self.draw_state.mark_dirty();
-            }
         }
 
+        // What is drawn: the same in every view.
         ui.separator();
-        ui.label(RichText::new("Motion").strong());
-        {
-            let b = &mut self.breath;
-            ui.add(
-                egui::Slider::new(&mut b.kelvin, 0.0..=400.0)
-                    .fixed_decimals(0)
-                    .text("temperature, K"),
-            );
-            ui.horizontal(|ui| {
-                ui.label("amplitude");
-                for g in [0.25, 0.5, 1.0] {
-                    ui.selectable_value(&mut b.gain, g, format!("x{g}"));
-                }
-            });
-            ui.add(egui::Slider::new(&mut b.mixed, 1..=breathe::MIXED_MAX).text("softest modes"));
-            let state = match (&self.flex, &self.flex_job) {
-                _ if !self.breathing => None,
-                (_, Some(_)) => Some("The modes are being computed...".to_string()),
-                (Some((_, Err(e))), _) => Some(format!("No modes: {e}")),
-                _ if self.breath_offsets.is_some() && self.breath_held > 0 => Some(format!(
-                    "{} floppy mode(s) are limited to a short swing.",
-                    self.breath_held
-                )),
-                _ if self.breath_offsets.is_some() => None,
-                _ => Some("Breathing is drawn on the latest relaxed structure.".to_string()),
-            };
-            if let Some(t) = state {
-                ui.label(RichText::new(t).small().color(dim));
+        ui.label(RichText::new("Show").strong());
+        let mut handles = !self.loop_ui.hide_labels;
+        egui::Grid::new("view_show_rows").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
+            if ui
+                .checkbox(&mut handles, "loop labels")
+                .on_hover_text("Kissing-loop keys (0_1, 0_2, ...) over the view.")
+                .changed()
+            {
+                self.loop_ui.hide_labels = !handles;
             }
-        }
-        ui.checkbox(&mut self.turntable, "turntable");
-
-        ui.separator();
-        ui.label(RichText::new("Camera").strong());
-        ui.horizontal_wrapped(|ui| {
-            for (p, label) in [
-                (ViewPreset::Canonical, "front"),
-                (ViewPreset::DownLong, "along the long axis"),
-                (ViewPreset::DownSecond, "along the second axis"),
-                (ViewPreset::RollQuarter, "quarter roll"),
-            ] {
-                if ui.button(label).clicked() {
-                    self.camera.view_preset(p);
+            let v = &mut self.view;
+            let rows: [(&mut bool, &str, &str); 7] = [
+                (&mut v.show_rungs, "base pairs", "A rod across each base pair."),
+                (&mut v.show_kl, "loop bonds", "Kissing-loop pairs, colored by outcome."),
+                (&mut v.show_bkl, "bKL bonds", "Undeclared branched-kissing-loop pairs."),
+                (&mut v.show_crossovers, "crossovers", "Crossover steps in their own color."),
+                (&mut v.show_clashes, "clashes", "Markers between clashing nucleotides."),
+                (&mut v.show_built, "drawn model", "The design as drawn, as a pale overlay."),
+                (&mut v.dim_unhighlighted, "dim the rest", "Fade all but a selection."),
+            ];
+            for (k, (flag, name, hint)) in rows.into_iter().enumerate() {
+                if k % 2 == 1 {
+                    ui.end_row();
                 }
+                vdirty |= ui.checkbox(flag, name).on_hover_text(hint).changed();
             }
+            ui.end_row();
         });
+        if vdirty {
+            self.draw_state.mark_dirty();
+        }
+
+        ui.separator();
+        ui.label(RichText::new("Thermal motion").strong());
+        // One knob: the amount of motion, as a share of the thermal swing at 310 K.
+        // Temperature and amplitude scaled the same swing, so they are one.
+        // One big knob, centered, its name and setting under it. Turning it up sets the
+        // structure moving.
+        let free = self.breathe_blocked().is_none();
+        ui.vertical_centered(|ui| {
+            let gain = self.breath.gain;
+            let turned = ui.add(crate::knob::Knob::new(
+                &mut self.breath.gain,
+                KNOB_PT,
+                rnatwine_run::breathe::Breath::default().gain,
+                "amount of motion",
+            ));
+            if turned.changed() && self.breath.gain > gain && !self.breathing && free {
+                self.breathing = true;
+            }
+            let _ = turned.on_hover_text(knob_hint(self.breath.gain));
+            ui.label(
+                RichText::new(format!(
+                    "amplitude {:.0}% of thermal (310 K)",
+                    100.0 * self.breath.gain
+                ))
+                .small()
+                .color(dim),
+            );
+        });
+        // Why it cannot play, or that it is getting ready. How far very soft modes are held
+        // (`breathe::reach`) is a drawing safeguard, not something to act on: not shown.
+        let state = match (&self.flex, &self.flex_job) {
+            (_, Some(_)) if self.breathing => Some("Computing normal modes...".to_string()),
+            (Some((_, Err(e))), _) => Some(format!("Normal modes failed: {e}")),
+            _ => self.breathe_blocked().map(str::to_string),
+        };
+        if let Some(t) = state {
+            ui.label(RichText::new(t).small().color(dim));
+        }
 
         if let Some(sel) = self.selection {
             ui.separator();
@@ -3661,43 +3846,61 @@ impl RnatwineApp {
                 l.scene.set_flexibility(spread);
             }
         }
+        // And the distances from the reference only while they are of the structure drawn.
+        let per_nt = self.reference_now().map(|r| (r.per_nt_ang.clone(), r.colour_cap_ang()));
+        if let Some(l) = self.loaded.as_mut() {
+            match &per_nt {
+                Some((d, cap)) => l.scene.set_reference(Some((d, *cap))),
+                None if !l.scene.reference_ang.is_empty() => l.scene.set_reference(None),
+                None => {}
+            }
+        }
         if let Some(l) = &self.loaded {
             let mut opts = self.view.clone();
-            opts.twine_by_copy = self.twine_by_copy(l.scene.n_nt);
+            let twine = self.representation == Representation::Twine;
+            opts.plain_by_copy = self.plain_by_copy(&l.scene, twine);
             opts.selected = self.selection;
             opts.highlight_kl = self.highlight_kl.or(opts.highlight_kl);
             if self.showing_start {
                 opts.show_clashes = false;
             }
             let atomistic = self.representation == Representation::Atomistic;
-            self.draw = Arc::new(match (atomistic, self.atoms.get(self.atoms_geometry())) {
+            let mut data = match (atomistic, self.atoms.get(self.atoms_geometry())) {
                 (true, Some(v)) => {
                     let s = &v.build.structure;
                     // Residue colours come from the same ramp the coarse view uses,
                     // so a strain- or displacement-coloured atomistic view agrees
                     // with the nucleotide view it replaced.
                     let cap = opts.strain_cap.unwrap_or_else(|| l.scene.strain_cap());
-                    let cols = l.scene.colours(opts.colour_mode, cap);
+                    let cols = crate::build_draw::coarse_colours(&l.scene, &opts, cap);
                     // The scene's frame, so the atoms land in the same space as
                     // the coarse geometry. Omitting it draws the molecule in the
                     // design's raw coordinates.
-                    crate::atomistic::draw_atoms(
+                    crate::atomistic::draw_atoms_focused(
                         s,
                         self.atom_colouring,
                         &cols,
                         self.atom_ball_scale,
                         crate::atomistic::STICK_RADIUS_NM,
                         Some(&l.scene.frame),
+                        &build_draw::atom_focus(&l.scene, &opts),
                     )
                 }
                 _ if self.representation == Representation::Twine => {
                     build_draw::build_twine(&l.scene, &opts, self.breath_offsets.as_deref())
                 }
                 _ => build_draw::build_displaced(&l.scene, &opts, self.breath_offsets.as_deref()),
-            });
+            };
+            let shown = self.exp_ref.as_ref().is_some_and(|c| c.overlay);
+            if let (true, Some(r)) = (shown, self.reference_now()) {
+                build_draw::add_reference(&mut data, &r.overlay, &l.scene.frame);
+            }
+            self.draw = Arc::new(data);
         }
         // Clears dirty and raises the upload debt together — see `crate::drawstate`.
         self.draw_state.rebuilt();
+        // The card follows what is drawn: a new selection, geometry or breath.
+        self.refresh_nt_report();
     }
 
     /// Runs of this session not yet written to a run file.
@@ -3721,10 +3924,10 @@ impl RnatwineApp {
     }
 
     /// The rail down the left of every page: the logo (turning while anything is computed),
-    /// the steps down a cord that is in color as far as the step that is on, and at the foot
-    /// the way to Export with the count of unsaved runs, About and the light / dark switch.
+    /// the steps down a cord that is in color as far as the step that is on (Export counting
+    /// the runs not yet saved), and at the foot Settings, About and the light / dark switch.
     fn rail(&mut self, root: &mut egui::Ui) {
-        let (steps, has_design, has_run) = self.steps();
+        let (steps, _, _) = self.steps();
         let (ground, ink) = theme::rail_ground();
         let margin = egui::vec2(8.0, 14.0);
         let (art, busy) = (self.art.clone(), self.busy());
@@ -3773,12 +3976,30 @@ impl RnatwineApp {
                     let tile = |ui: &mut egui::Ui| theme::step_tile(ui, k + 1, name, chosen, ink);
                     let tile = ui.add_enabled(on, tile);
                     steps_end = tile.rect.bottom();
+                    // Runs not yet saved, counted on the step that saves them: the one way to
+                    // Export is its step.
+                    let unsaved = if step == Step::Export { self.unsaved() } else { 0 };
+                    let tile = if unsaved > 0 {
+                        let c = egui::pos2(tile.rect.center().x + 17.0, tile.rect.top() + 8.0);
+                        let ring = egui::Stroke::new(2.0, ground[0]);
+                        ui.painter().circle(c, UNSAVED_BADGE_R, pal.wood_fill, ring);
+                        let digits = egui::FontId::proportional(11.5);
+                        let n = unsaved.to_string();
+                        ui.painter().text(c, egui::Align2::CENTER_CENTER, n, digits, pal.on_wood);
+                        tile.on_hover_text(format!(
+                            "Save and export. {unsaved} run(s) not saved yet; {SAVE_KEYS} saves \
+                             the one on screen."
+                        ))
+                    } else {
+                        tile
+                    };
                     if tile.on_disabled_hover_text(why).clicked() {
                         self.step = step;
                     }
                 }
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-                    // Three buttons of one size.
+                    // Three buttons of one size. (Export is reached by its step, which counts
+                    // the runs not yet saved.)
                     ui.spacing_mut().item_spacing.y = 8.0;
                     let (word, to) = if ui.visuals().dark_mode {
                         ("Light", egui::ThemePreference::Light)
@@ -3796,25 +4017,14 @@ impl RnatwineApp {
                     if ui.add_sized(theme::RAIL_BUTTON, about).clicked() {
                         self.about = !self.about;
                     }
-                    let n = self.unsaved();
-                    let b = if n > 0 {
-                        let (fill, on_fill) = (pal.wood_fill, pal.on_wood);
-                        let text = RichText::new(format!("Save  \u{b7}  {n}")).color(on_fill);
-                        egui::Button::new(text).fill(fill)
-                    } else {
-                        egui::Button::new("Save")
-                    };
-                    let hint = match n {
-                        0 => "Save and export.".to_string(),
-                        n => format!("Save and export. {n} run(s) are not saved yet."),
-                    };
-                    let save = ui.add_enabled_ui(has_run || has_design, |ui| {
-                        ui.add_sized(theme::RAIL_BUTTON, b)
-                    });
+                    let settings = egui::Button::new("Settings").selected(self.settings_open);
+                    let settings = ui
+                        .add_sized(theme::RAIL_BUTTON, settings)
+                        .on_hover_text("The CPU cores relaxes use.");
                     // How far the steps run under the foot: nothing, in a window that fits.
-                    self.rail_overlap = (steps_end - save.inner.rect.top()).max(0.0);
-                    if save.inner.on_hover_text(hint).clicked() {
-                        self.step = Step::Export;
+                    self.rail_overlap = (steps_end - settings.rect.top()).max(0.0);
+                    if settings.clicked() {
+                        self.settings_open = !self.settings_open;
                     }
                 });
             });
@@ -3894,6 +4104,8 @@ impl RnatwineApp {
                     Step::Export => {
                         self.export_panel(ui);
                         ui.separator();
+                        self.image_section(ui);
+                        ui.separator();
                         self.twine_export(ui);
                     }
                 }
@@ -3901,6 +4113,102 @@ impl RnatwineApp {
             overflow = (out.content_size.x - out.inner_rect.width()).max(0.0);
         });
         self.side_overflow = overflow;
+    }
+
+    /// The view as an image: its size, its ground, and the button that writes it.
+    fn image_section(&mut self, ui: &mut egui::Ui) {
+        use crate::image_export::{sizes, SCALES};
+        theme::section(ui, "Image");
+        if self.loaded.is_none() || !self.view_rect.is_positive() {
+            ui.label("Open a design first.");
+            return;
+        }
+        let dim = theme::of(ui).text_dim;
+        ui.label(
+            RichText::new(
+                "The view as drawn, in its colors and from its camera, at a multiple of its \
+                 size, drawn twice as fine and smoothed down.",
+            )
+            .small()
+            .color(dim),
+        );
+        let max_side =
+            self.gpu.as_ref().map_or(8192, |g| g.device.limits().max_texture_dimension_2d);
+        let (w, h) = (self.view_rect.width(), self.view_rect.height());
+        ui.horizontal_wrapped(|ui| {
+            for s in SCALES {
+                let ((pw, ph), _) = sizes(w, h, s, max_side);
+                let label = format!("{s}\u{d7} ({pw} \u{d7} {ph})");
+                if ui.selectable_label(self.image_scale == s, label).clicked() {
+                    self.image_scale = s;
+                }
+            }
+        });
+        ui.checkbox(&mut self.image_transparent, "transparent background");
+        if ui.button("Export image (.png)...").clicked() {
+            let name = self.loaded.as_ref().map_or_else(String::new, |l| l.scene.name.clone());
+            let pick = rfd::FileDialog::new()
+                .add_filter("PNG image", &["png"])
+                .set_file_name(format!("{name}.png"))
+                .save_file();
+            if let Some(path) = pick {
+                self.status = match self.export_image(&path, theme::of(ui)) {
+                    Ok((pw, ph, how)) => {
+                        format!("image written to {} ({pw} \u{d7} {ph}{how})", path.display())
+                    }
+                    Err(e) => format!("image not written: {e:#}"),
+                };
+            }
+        }
+    }
+
+    /// Write the view as a PNG at `path`, lit for the palette `pal`: its size and how it was
+    /// drawn. The GPU draws it as the view does; the CPU rasteriser stands in if that fails.
+    fn export_image(
+        &mut self,
+        path: &std::path::Path,
+        pal: &theme::Palette,
+    ) -> anyhow::Result<(u32, u32, &'static str)> {
+        use crate::image_export::{downsample, sizes, ImageGpu};
+        let l = self.loaded.as_ref().ok_or_else(|| anyhow::anyhow!("no design on screen"))?;
+        let max_side =
+            self.gpu.as_ref().map_or(8192, |g| g.device.limits().max_texture_dimension_2d);
+        let (vw, vh) = (self.view_rect.width(), self.view_rect.height());
+        let ((w, h), ss) = sizes(vw, vh, self.image_scale, max_side);
+        let dark = std::ptr::eq(pal, theme::for_dark(true));
+        let uniforms = |pw: u32, ph: u32| {
+            self.view_light.apply(
+                Uniforms::new(
+                    &self.camera.view(),
+                    &self.camera.projection(w as f32 / h as f32, l.scene.bounds.radius()),
+                    pw as f32,
+                    ph as f32,
+                ),
+                dark,
+            )
+        };
+        // The ground as the window shows it: the target, like the window's surface, stores
+        // the values it is given, so the clear is the panel's color, not its linear value.
+        let [r, gr, b, _] = pal.window.to_normalized_gamma_f32();
+        let g = [r, gr, b];
+        let alpha = if self.image_transparent { 0.0 } else { 1.0 };
+        let clear = [f64::from(g[0]), f64::from(g[1]), f64::from(g[2]), alpha];
+        let drawn = self.gpu.as_ref().map(|rs| {
+            let gpu = self.image_gpu.get_or_insert_with(|| ImageGpu::new(&rs.device));
+            let u = uniforms(w * ss, h * ss);
+            gpu.render(&rs.device, &rs.queue, &self.draw, &u, clear, (w * ss, h * ss))
+        });
+        let (rgba, how) = match drawn {
+            Some(Ok(big)) => (downsample(&big, w, h, ss), ""),
+            _ => {
+                // The CPU stands in: spheres and tubes as the view draws them, the twine as
+                // plain tubes, on the view's ground.
+                let img = crate::raster::render(&self.draw, &uniforms(w, h), w, h, g);
+                (img.rgba, ", drawn on the CPU")
+            }
+        };
+        crate::offscreen::write_png(path, &rgba, w, h)?;
+        Ok((w, h, how))
     }
 
     /// The twine model of what is on screen, as a mesh another renderer can open.
@@ -3929,7 +4237,7 @@ impl RnatwineApp {
                 rfd::FileDialog::new().add_filter("glTF binary", &["glb"]).set_file_name(name);
             if let Some(path) = pick.save_file() {
                 let mut opts = self.view.clone();
-                opts.twine_by_copy = self.twine_by_copy(l.scene.n_nt);
+                opts.plain_by_copy = self.plain_by_copy(&l.scene, true);
                 match crate::twine_mesh::export(&path, &l.scene, &opts, self.mesh_fibres) {
                     Ok((vertices, triangles)) => {
                         let mb = std::fs::metadata(&path).map_or(0.0, |m| m.len() as f64 / 1e6);
@@ -3947,23 +4255,17 @@ impl RnatwineApp {
         }
     }
 
-    /// The model against a deposited structure.
-    fn experiment_panel(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "Against a deposited structure");
-        ui.label("Not built yet.");
-    }
-
     /// The Inspect step: the run on screen, this session's runs, or the model against a
     /// deposited structure.
     fn inspect_page(&mut self, ui: &mut egui::Ui) {
         theme::segmented(ui, |ui| {
             ui.selectable_value(&mut self.inspect, InspectPage::Results, "This run");
+            ui.selectable_value(&mut self.inspect, InspectPage::Experiment, "Compare");
             ui.selectable_value(
                 &mut self.inspect,
                 InspectPage::Runs,
                 format!("Runs ({})", self.history.len()),
             );
-            ui.selectable_value(&mut self.inspect, InspectPage::Experiment, "Experiment");
         });
         ui.separator();
         match self.inspect {
@@ -4005,30 +4307,42 @@ impl RnatwineApp {
         });
     }
 
-    /// The toolbar's left group: the drawing, the relaxed or initial geometry, and the
-    /// representation.
+    /// The toolbar's left group: the drawn or the relaxed geometry, and the representation.
     fn toolbar_what(&mut self, ui: &mut egui::Ui) {
-        let idle = self.job.is_none() && self.files.is_some();
-        if ui
-            .add_enabled(idle && self.drawing.is_none(), egui::Button::new("Drawing"))
-            .on_hover_text("Show the design as drawn.")
-            .clicked()
-        {
-            self.reset_to_drawing();
-        }
-        // One switch for the geometry drawn, coarse and full atom alike.
-        if self.job.is_none()
-            && matches!(self.shown, Some(Shown::Relaxed { .. } | Shown::RelaxStart { .. }))
-        {
-            let mut start = self.showing_start;
-            theme::segmented(ui, |ui| {
-                ui.selectable_value(&mut start, false, "Relaxed")
-                    .on_hover_text("The relaxed structure.");
-                ui.selectable_value(&mut start, true, "Initial")
-                    .on_hover_text("The design as drawn, before the relax.");
-            });
-            self.set_showing_start(start);
-        }
+        // One switch between the shape a relax started from and its result, coarse and full
+        // atom alike; always there, so the toolbar keeps its layout, and live once there is
+        // a relax to compare.
+        let (drawn, relaxed) = match &self.shown {
+            Some(Shown::Initial { .. } | Shown::RelaxStart { .. }) => (true, false),
+            Some(Shown::Relaxed { .. }) => (false, true),
+            _ => (false, false),
+        };
+        let why = match &self.shown {
+            _ if self.job.is_some() => Some("A relax is running."),
+            Some(Shown::Relaxed { .. } | Shown::RelaxStart { .. }) => None,
+            Some(Shown::Edited { .. }) => Some("The edited design, not relaxed since its edit."),
+            Some(Shown::Stopped { .. }) => Some("The relax stopped without a result."),
+            _ => Some("Relax the design to compare it with the drawing."),
+        };
+        theme::segmented(ui, |ui| {
+            let on = why.is_none();
+            if ui
+                .add_enabled(on, egui::Button::selectable(drawn, "Drawn"))
+                .on_hover_text("The design as drawn: the shape the relax started from.")
+                .on_disabled_hover_text(why.unwrap_or_default())
+                .clicked()
+            {
+                self.set_showing_start(true);
+            }
+            if ui
+                .add_enabled(on, egui::Button::selectable(relaxed, "Relaxed"))
+                .on_hover_text("The relaxed structure.")
+                .on_disabled_hover_text(why.unwrap_or_default())
+                .clicked()
+            {
+                self.set_showing_start(false);
+            }
+        });
         // Switching representation is a draw change only: it re-solves nothing and
         // re-exports nothing, because the atoms are cached.
         theme::segmented(ui, |ui| {
@@ -4069,70 +4383,337 @@ impl RnatwineApp {
     }
 
     /// The toolbar's right group: the colors, the idle motion, the view's options and the
-    /// camera reset.
+    /// camera. Every control keeps its width whatever is chosen, so the group never moves.
     fn toolbar_how(&mut self, ui: &mut egui::Ui) {
-        let mut dirty = false;
-        egui::ComboBox::from_id_salt("colour_mode")
-            .selected_text(format!("color: {}", self.view.colour_mode.label()))
-            .show_ui(ui, |ui| {
-                for m in COLOUR_MENU {
-                    dirty |=
-                        ui.selectable_value(&mut self.view.colour_mode, m, m.label()).changed();
-                }
-            });
-        if self.representation == Representation::Twine
-            && self.view.colour_mode == ColourMode::Uniform
-        {
-            let now = colour::TWINES.iter().find(|t| colour::srgb_hex(t.1) == self.view.twine);
-            egui::ComboBox::from_id_salt("twine_colour")
-                .selected_text(now.map_or("twine", |t| t.0))
-                .show_ui(ui, |ui| {
-                    for (name, hex) in colour::TWINES {
-                        let c = colour::srgb_hex(hex);
-                        dirty |= ui.selectable_value(&mut self.view.twine, c, name).changed();
-                    }
-                });
-        }
-        if dirty {
-            self.draw_state.mark_dirty();
-        }
+        self.colour_menu(ui);
+        let blocked = self.breathe_blocked();
         if ui
-            .add(egui::Button::new("Breathe").selected(self.breathing))
-            .on_hover_text(
-                "Show the relaxed structure moving along its softest modes. Tune it in \
-                 View options.",
+            .add_enabled(
+                blocked.is_none(),
+                egui::Button::new("Thermal motion").selected(self.breathing && blocked.is_none()),
             )
+            .on_hover_text(
+                "Animate the softest collective normal modes of the relaxed structure. \
+                 Amplitude: View options.",
+            )
+            .on_disabled_hover_text(blocked.unwrap_or_default())
             .clicked()
         {
             self.breathing = !self.breathing;
         }
         if ui
             .add(egui::Button::new("View options").selected(self.view_options))
-            .on_hover_text("Overlays, motion, camera and legend.")
+            .on_hover_text("Loop labels, the twine's look, full-atom style, amount of motion.")
             .clicked()
         {
-            self.view_options = !self.view_options;
+            self.open_view_window(ViewWindow::Options);
         }
         if ui
-            .add_enabled(self.loaded.is_some(), egui::Button::new("Reset view"))
-            .on_hover_text("Frame the whole design.")
+            .add(egui::Button::new("Camera").selected(self.camera_dialog))
+            .on_hover_text("Reset the view, look along the structure's axes, and the turntable.")
             .clicked()
         {
-            if let Some(l) = &self.loaded {
-                self.camera = Camera::framing(&l.scene.bounds, 42_f32.to_radians());
-            }
+            self.open_view_window(ViewWindow::Camera);
         }
+    }
+
+    /// The color menu: one button, as wide for every mode, and the modes under it; in the
+    /// twine view plain's twines are a submenu of plain.
+    fn colour_menu(&mut self, ui: &mut egui::Ui) {
+        let label = |m: ColourMode| format!("Color: {}", m.label());
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let widest = COLOUR_MENU
+            .iter()
+            .map(|&m| {
+                let g = ui.painter().layout_no_wrap(label(m), font.clone(), egui::Color32::WHITE);
+                g.size().x
+            })
+            .fold(0.0, f32::max);
+        let gap = ui.spacing().icon_spacing;
+        let width = widest + 2.0 * ui.spacing().button_padding.x + 2.0 * gap + CHEVRON_W + 2.0;
+        let chevron = egui::Atom::custom(egui::Id::new("colour_menu_chevron"), [CHEVRON_W, 8.0]);
+        let button = egui::Button::new((
+            egui::Atom::from(label(self.view.colour_mode)),
+            egui::Atom::grow(),
+            chevron,
+        ))
+        .min_size(egui::vec2(width, 0.0));
+        let twine = self.representation == Representation::Twine;
+        let copies = self.loaded.as_ref().map_or(0, |l| l.scene.copy_starts.len());
+        let mut dirty = false;
+        let (r, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
+            for m in COLOUR_MENU {
+                let on = self.view.colour_mode == m;
+                if m == ColourMode::Uniform {
+                    ui.menu_button(m.label(), |ui| {
+                        let (list, chosen) = self.plains(twine);
+                        for &(name, hex) in list {
+                            let c = colour::srgb_hex(hex);
+                            if ui.selectable_label(on && chosen == c, name).clicked() {
+                                self.view.colour_mode = m;
+                                if twine {
+                                    self.view.twine = c;
+                                } else {
+                                    self.view.coarse = c;
+                                }
+                                dirty = true;
+                                ui.close();
+                            }
+                        }
+                        if copies > 1 {
+                            ui.separator();
+                            let alt = ui
+                                .checkbox(&mut self.view.alternate_copies, "alternate copies")
+                                .on_hover_text(
+                                    "Copies joined to each other take the colors in turn.",
+                                );
+                            if alt.changed() {
+                                self.view.colour_mode = m;
+                                dirty = true;
+                            }
+                        }
+                    });
+                } else if ui.selectable_label(on, m.label()).clicked() {
+                    self.view.colour_mode = m;
+                    dirty = true;
+                    ui.close();
+                }
+            }
+        });
+        let r = r.on_hover_text("What the colors show.");
+        // The chevron, painted in the room kept for it at the button's right end.
+        let ink = ui.style().interact(&r).fg_stroke.color;
+        let c = egui::pos2(
+            r.rect.right() - ui.spacing().button_padding.x - CHEVRON_W / 2.0,
+            r.rect.center().y,
+        );
+        let h = CHEVRON_W * 0.32;
+        ui.painter().add(egui::Shape::convex_polygon(
+            vec![
+                c + egui::vec2(-h, -h * 0.55),
+                c + egui::vec2(h, -h * 0.55),
+                c + egui::vec2(0.0, h * 0.75),
+            ],
+            ink,
+            egui::Stroke::NONE,
+        ));
+        if dirty {
+            self.draw_state.mark_dirty();
+        }
+    }
+
+    /// Why the thermal motion cannot be shown now, if it cannot: it moves the latest relaxed
+    /// structure, coarse or twine, while nothing is relaxing.
+    fn breathe_blocked(&self) -> Option<&'static str> {
+        if self.solved.is_none() {
+            Some("Needs a relaxed structure.")
+        } else if self.job.is_some() {
+            Some("Unavailable while a relax runs.")
+        } else if self.representation == Representation::Atomistic {
+            Some("Coarse and twine views only.")
+        } else if !self.relaxed_on_screen() {
+            Some("Show the latest relaxed structure (Relaxed).")
+        } else if self.flex_now().is_some_and(|f| f.modes.is_empty()) {
+            Some("No collective soft mode: the softest modes are local (loops, ends).")
+        } else {
+            None
+        }
+    }
+
+    /// A corner of the 3D view (as laid out last frame; the window's before the first),
+    /// offset by `by`: where a window over the view is pinned.
+    fn view_corner(&self, corner: egui::Align2, by: egui::Vec2, ctx: &egui::Context) -> egui::Pos2 {
+        let r = if self.view_rect.is_positive() { self.view_rect } else { ctx.content_rect() };
+        corner.pos_in_rect(&r) + by
+    }
+
+    /// Save the run on screen to a run file the user names: the save shortcut, from any page.
+    fn save_run(&mut self) {
+        match self.run_on_screen() {
+            Some(id) => self.save_run_as(id),
+            None if !self.history.is_empty() => {
+                self.status = "No run on screen to save. Export lists this session's runs.".into();
+            }
+            None => {}
+        }
+    }
+
+    /// The app's keyboard shortcuts: Cmd+S (Ctrl+S) saves the run on screen.
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        let save = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::S);
+        if ctx.input_mut(|i| i.consume_shortcut(&save)) {
+            self.save_run();
+        }
+    }
+
+    /// Open the window over the view `which` names, closing the other (both stand under the
+    /// toolbar at the view's upper left), or close it if it is open.
+    fn open_view_window(&mut self, which: ViewWindow) {
+        let open = match which {
+            ViewWindow::Options => !self.view_options,
+            ViewWindow::Camera => !self.camera_dialog,
+        };
+        self.view_options = open && which == ViewWindow::Options;
+        self.camera_dialog = open && which == ViewWindow::Camera;
+    }
+
+    /// The app's settings, in a window over the middle: the CPU cores relaxes draw on.
+    fn settings_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.settings_open;
+        egui::Window::new("Settings")
+            .id(egui::Id::new(SETTINGS_ID))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_width(SETTINGS_W);
+                let dim = theme::of(ui).text_dim;
+                ui.label(RichText::new("Performance").strong());
+                let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+                // The default: the environment's count when it sets one, else half the cores.
+                let env = std::env::var(rnatwine_core::solve::pool::THREADS_ENV)
+                    .ok()
+                    .and_then(|v| v.trim().parse::<usize>().ok())
+                    .filter(|&v| v > 0);
+                let default = rnatwine_core::solve::pool::thread_budget(cores, env);
+                let mut n = self.prefs.cpu_cores.unwrap_or(default).clamp(1, cores);
+                let slider =
+                    egui::Slider::new(&mut n, 1..=cores).text(format!("of {cores} CPU cores"));
+                if ui.add(slider).changed() {
+                    self.set_cpu_cores(Some(n));
+                }
+                let from = if env.is_some() {
+                    format!("{} sets {default}", rnatwine_core::solve::pool::THREADS_ENV)
+                } else {
+                    format!("half of them, {default}")
+                };
+                ui.label(
+                    RichText::new(format!(
+                        "Default: {from}. More lets the searches that relax several starts or \
+                         conformers side by side run more at once; fewer leaves the computer \
+                         free for other work. Results are the same for any count; only the time \
+                         changes. A relax running takes it up at its next stage."
+                    ))
+                    .small()
+                    .color(dim),
+                );
+                let custom = self.prefs.cpu_cores.is_some();
+                if ui.add_enabled(custom, egui::Button::new("Use the default")).clicked() {
+                    self.set_cpu_cores(None);
+                }
+            });
+        self.settings_open = open;
+    }
+
+    /// Set the CPU cores relaxes draw on (`None`: the default), for this session and the next.
+    fn set_cpu_cores(&mut self, n: Option<usize>) {
+        self.prefs.cpu_cores = n;
+        rnatwine_core::solve::pool::set_thread_cap(n.unwrap_or(0));
+        self.prefs.save();
+    }
+
+    /// Frame the whole design.
+    fn reset_view(&mut self) {
+        if let Some(l) = &self.loaded {
+            self.camera = Camera::framing(&l.scene.bounds, 42_f32.to_radians());
+        }
+    }
+
+    /// The camera: the framing, views along the structure's axes, the turntable and the
+    /// lighting ([`crate::lamp`]), in a window where View options stands, which it replaces
+    /// ([`Self::open_view_window`]). It scrolls, as View options does, in a short view.
+    fn camera_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.camera_dialog;
+        let top = self.view_corner(egui::Align2::LEFT_TOP, VIEW_OPTIONS_AT, ctx).y;
+        let bottom = self.view_corner(egui::Align2::LEFT_BOTTOM, egui::Vec2::ZERO, ctx).y;
+        let room = (bottom - top - VIEW_WINDOW_CHROME_PT).max(200.0);
+        egui::Window::new("Camera")
+            .id(egui::Id::new(CAMERA_ID))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .pivot(egui::Align2::LEFT_TOP)
+            .fixed_pos(self.view_corner(egui::Align2::LEFT_TOP, VIEW_OPTIONS_AT, ctx))
+            .show(ctx, |ui| {
+                ui.set_width(CAMERA_W);
+                let dim = theme::of(ui).text_dim;
+                // Without a minimum height the area stays small in a window that sizes itself.
+                let area = egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room);
+                area.show(ui, |ui| {
+                    ui.add_enabled_ui(self.loaded.is_some(), |ui| {
+                        if ui
+                            .add_sized([CAMERA_W, 0.0], egui::Button::new("Reset view"))
+                            .on_hover_text("Frame the whole design.")
+                            .clicked()
+                        {
+                            self.reset_view();
+                        }
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("Look").small().color(dim));
+                        ui.horizontal_wrapped(|ui| {
+                            for (p, label, tip) in [
+                                (ViewPreset::Canonical, "Front", "The structure's front, upright."),
+                                (
+                                    ViewPreset::DownLong,
+                                    "Long axis",
+                                    "Down the structure's long axis.",
+                                ),
+                                (
+                                    ViewPreset::DownSecond,
+                                    "Second axis",
+                                    "Down the structure's second axis.",
+                                ),
+                                (
+                                    ViewPreset::RollQuarter,
+                                    "Quarter roll",
+                                    "Roll the view a quarter turn.",
+                                ),
+                            ] {
+                                if ui.button(label).on_hover_text(tip).clicked() {
+                                    self.camera.view_preset(p);
+                                }
+                            }
+                        });
+                        ui.separator();
+                        ui.checkbox(&mut self.turntable, "Turntable")
+                            .on_hover_text("Turn the view slowly about the vertical.");
+                        ui.add_enabled(
+                            self.turntable,
+                            egui::Slider::new(&mut self.turntable_dps, TURNTABLE_RANGE)
+                                .fixed_decimals(0)
+                                .suffix(" °/s")
+                                .text("speed"),
+                        );
+                        // The lighting, for the session only: the direction is shared, the knobs
+                        // set the ground in use.
+                        ui.separator();
+                        ui.label(RichText::new("Lighting").small().color(dim));
+                        if crate::lamp::panel(ui, &mut self.view_light, CAMERA_W).changed() {
+                            ui.ctx().request_repaint();
+                        }
+                    });
+                });
+            });
+        self.camera_dialog = open;
     }
 
     /// The rest of the view's options, in a window over the view.
     fn view_options_window(&mut self, ctx: &egui::Context) {
         let mut open = self.view_options;
-        let room = (ctx.content_rect().height() - 190.0).max(200.0);
+        // Its scrolled part ends above the view's bottom edge, so the window never outgrows the
+        // view and is never pushed up over the toolbar.
+        let top = self.view_corner(egui::Align2::LEFT_TOP, VIEW_OPTIONS_AT, ctx).y;
+        let bottom = self.view_corner(egui::Align2::LEFT_BOTTOM, egui::Vec2::ZERO, ctx).y;
+        let room = (bottom - top - VIEW_WINDOW_CHROME_PT).max(200.0);
         egui::Window::new("View options")
+            .id(egui::Id::new(VIEW_OPTIONS_ID))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .anchor(egui::Align2::LEFT_TOP, egui::vec2(12.0, 118.0))
+            // Over the view's upper left, under the toolbar, never over the rail.
+            .pivot(egui::Align2::LEFT_TOP)
+            .fixed_pos(self.view_corner(egui::Align2::LEFT_TOP, VIEW_OPTIONS_AT, ctx))
             .show(ctx, |ui| {
                 ui.set_width(300.0);
                 egui::ScrollArea::vertical()
@@ -4270,7 +4851,7 @@ impl RnatwineApp {
                     if *mode == FailureMode::LeftOpen {
                         "  (not asked to close)".to_string()
                     } else {
-                        format!("  (mean gap {gap:.3} \u{c5}, twist error {twist:.3}\u{b0})")
+                        format!("  (mean gap {gap:.3} \u{c5}, twist error {twist:.3}°)")
                     }
                 ))
                 .color(match mode {
@@ -4288,7 +4869,7 @@ impl RnatwineApp {
             egui::Grid::new("kl_grid").striped(true).show(ui, |ui| {
                 ui.label(RichText::new("KL").strong());
                 ui.label(RichText::new("gap (\u{c5})").strong());
-                ui.label(RichText::new("twist error (\u{b0})").strong());
+                ui.label(RichText::new("twist error (°)").strong());
                 ui.label(RichText::new("outcome").strong());
                 ui.end_row();
                 for u in &scene.kl_units {
@@ -4432,21 +5013,23 @@ impl eframe::App for RnatwineApp {
             self.art = Some(crate::twine_ui::Art::load(root.ctx()));
         }
         self.poll_solve();
+        self.poll_runs();
         self.track_gauge();
         self.poll_atomistic();
         self.poll_drawing();
+        self.follow_drawing(root.ctx());
+        self.shortcuts(root.ctx());
         self.poll_adjust();
         self.poll_flex();
+        self.poll_reference();
+        self.poll_json_open(root.ctx());
         self.breathe(root.ctx());
         self.turn(root.ctx());
+        self.glide(root.ctx());
         self.adjust_track_view(root.ctx());
+        self.nt_keys(root.ctx());
         // The model is drawn for the ground it sits on, so a theme switch redraws it.
-        let pal = theme::of(root);
-        let ground = egui::Rgba::from(pal.window).to_array();
-        let ground = [ground[0], ground[1], ground[2]];
-        if self.view.gain != pal.model_gain || self.view.ground != ground {
-            self.view.gain = pal.model_gain;
-            self.view.ground = ground;
+        if theme::model_on_ground(&mut self.view, theme::of(root)) {
             self.draw_state.mark_dirty();
         }
         let act = self.import_ui.as_mut().and_then(|d| d.show(root.ctx()));
@@ -4460,7 +5043,10 @@ impl eframe::App for RnatwineApp {
             || self.atomistic_job.is_some()
             || self.drawing.is_some()
             || self.flex_job.is_some()
+            || self.reference_open.is_some()
+            || self.exp_ref.as_ref().is_some_and(|c| c.job.is_some())
             || self.adjust.busy()
+            || self.runs.busy()
         {
             // Four frames a second keep the readout and the live view current without the UI
             // thread competing with the solve; input events still repaint at once.
@@ -4483,6 +5069,8 @@ impl eframe::App for RnatwineApp {
         self.side_panel(root);
         self.about_window(root.ctx());
         self.view_options_window(root.ctx());
+        self.camera_window(root.ctx());
+        self.settings_window(root.ctx());
         self.leave_dialog(root.ctx());
 
         let ground = egui::Frame::NONE.fill(theme::of(root).window);
@@ -4507,6 +5095,10 @@ impl eframe::App for RnatwineApp {
             // Camera interaction. Left-drag orbits, right-drag or shift-drag
             // pans, scroll zooms — matches the 3Dmol.js convention.
             let d = response.drag_delta();
+            if response.dragged() {
+                // A drag takes the view back from the card's Center.
+                self.glide_to = None;
+            }
             if response.dragged_by(egui::PointerButton::Primary) && !ui.input(|i| i.modifiers.shift)
             {
                 self.camera.orbit(d.x * 0.008, d.y * 0.008);
@@ -4514,7 +5106,8 @@ impl eframe::App for RnatwineApp {
                 // The camera takes a drag as a share of the view's height, and of the field
                 // drawn in a view of this shape: the structure then stays under the pointer.
                 let tall = self.camera.fov_for(rect.aspect_ratio()) * 0.5;
-                let per_point = tall.tan() / (self.camera.fov_y * 0.5).tan() / rect.height().max(1.0);
+                let per_point =
+                    tall.tan() / (self.camera.fov_y * 0.5).tan() / rect.height().max(1.0);
                 self.camera.pan(d.x * per_point, d.y * per_point);
                 self.adjust.centre_paused = true;
             }
@@ -4529,9 +5122,9 @@ impl eframe::App for RnatwineApp {
                 }
             }
 
-            // Picking on the CPU: an exact ray cast against the same spheres the
-            // GPU draws. This is far cheaper than the GPU round-trip an
-            // ID-buffer readback would need.
+            // Picking on the CPU, against what is drawn: the front bead or bond, the twine's
+            // own thickness, the front atom or stick (`nt_card::pick_at`). Far cheaper than
+            // the GPU round-trip an ID-buffer readback would need.
             // A click on a loop handle pins that loop; anywhere else it picks a nucleotide.
             let on_handle = response
                 .interact_pointer_pos()
@@ -4541,41 +5134,12 @@ impl eframe::App for RnatwineApp {
             if let Some(key) = &on_handle {
                 self.pin_loop(key);
             } else if response.clicked() {
-                if let (Some(pos), Some(l)) = (response.interact_pointer_pos(), &self.loaded) {
-                    let nx = (pos.x - rect.center().x) / (rect.width() * 0.5);
-                    let ny = -(pos.y - rect.center().y) / (rect.height() * 0.5);
-                    let (o, dir) = self.camera.ray(nx, ny, rect.aspect_ratio());
-                    // Tolerance scaled to the drawn sphere radius, so the hit
-                    // region matches what is on screen at any zoom level.
-                    let tol = self.view.sphere_radius * 1.6;
-                    let moved = self.breath_offsets.as_deref();
-                    self.selection =
-                        crate::build_draw::pick_cpu_displaced(&l.scene, moved, o, dir, tol)
-                            .map(|(i, _)| i);
-                    // A nucleotide in a kissing loop finds the loop's row in the loop table.
-                    let unit = self
-                        .selection
-                        .and_then(|i| l.scene.kl_of.get(i as usize).copied().flatten());
-                    self.highlight_kl = unit;
-                    if let (Some(i), Some(u)) = (self.selection, unit.and_then(|u| l.scene.kl_units.get(u as usize))) {
-                        let base = u.key.split('#').next().unwrap_or(&u.key);
-                        if let Some(info) = self.loops.iter().find(|x| x.key == base) {
-                            let [(a0, a1), (b0, b1)] = info.halves;
-                            self.status = format!(
-                                "nt {i}: kissing loop {base} ({}), halves nt {a0}-{a1} and {b0}-{b1}, drawn {:.1} nm apart",
-                                if info.undecided() { "no role yet" } else { info.role.as_str() },
-                                info.drawn_nm
-                            );
-                        }
-                    }
-                    if let Some(u) = unit.and_then(|u| l.scene.kl_units.get(u as usize)) {
-                        self.loop_ui.focus =
-                            Some(u.key.split('#').next().unwrap_or(&u.key).to_string());
-                        self.loop_ui.scroll_to_focus = true;
-                    }
-                    self.draw_state.mark_dirty();
+                if let Some(pos) = response.interact_pointer_pos() {
+                    let hit = self.pick_at(pos, rect);
+                    self.select_nt(hit.map(|h| h.0), hit.and_then(|h| h.1));
                 }
             }
+            self.track_hover(ui, &response, rect);
 
             // A click may have changed the selection since the hoisted rebuild ran
             // this frame, so honour it here rather than delaying the highlight.
@@ -4586,11 +5150,15 @@ impl eframe::App for RnatwineApp {
             let upload = self.draw_state.upload_debt();
 
             let Some(l) = &self.loaded else { return };
-            let uniforms = Uniforms::new(
-                &self.camera.view(),
-                &self.camera.projection(rect.aspect_ratio(), l.scene.bounds.radius()),
-                rect.width(),
-                rect.height(),
+            // Lit for the ground it is drawn on, as Camera sets it (`theme::ViewLight`).
+            let uniforms = self.view_light.apply(
+                Uniforms::new(
+                    &self.camera.view(),
+                    &self.camera.projection(rect.aspect_ratio(), l.scene.bounds.radius()),
+                    rect.width(),
+                    rect.height(),
+                ),
+                ui.visuals().dark_mode,
             );
             ui.painter().add(egui_wgpu::Callback::new_paint_callback(
                 rect,
@@ -4605,6 +5173,8 @@ impl eframe::App for RnatwineApp {
             ));
             self.handle_spots = self.paint_loop_keys(ui, rect);
             self.paint_view_label(ui, rect);
+            self.paint_focus(ui, rect);
+            self.nt_card(ui, rect);
         });
     }
 }
@@ -4614,11 +5184,14 @@ impl eframe::App for RnatwineApp {
 struct DrawingJob {
     /// The design it is for; a result for a design no longer open is dropped.
     name: String,
-    /// Frame the camera on it (a design just opened) or keep the view (Reset).
+    /// Frame the camera on it (a design just opened) or keep the view (a rebuild).
     frame_camera: bool,
+    /// A rebuild of the drawing on screen, which stays if the build fails.
     reset: bool,
     /// The settings it was built under, for the line over the view.
     settings: String,
+    /// The flags and loop roles it was built under ([`App::drawing_sig`]).
+    drawn: String,
     rx: std::sync::mpsc::Receiver<Result<(Loaded, f64), String>>,
 }
 
@@ -4628,4 +5201,21 @@ fn geometry_word(g: session::Geometry) -> &'static str {
         session::Geometry::Built => "initial",
         session::Geometry::Relaxed => "relaxed",
     }
+}
+
+/// The thermal motion's knob across, with its printed scale, points.
+const KNOB_PT: f32 = 150.0;
+
+/// What the thermal motion's knob says on hover, at amount `gain`.
+fn knob_hint(gain: f64) -> String {
+    format!(
+        "Mode amplitude {:.0}% of sqrt(kT/\u{3bb}) at 310 K. Drag or scroll; double-click: {:.0}%.",
+        100.0 * gain,
+        100.0 * rnatwine_run::breathe::Breath::default().gain
+    )
+}
+
+/// A file's name, for a label.
+fn file_label(p: &std::path::Path) -> String {
+    p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned())
 }

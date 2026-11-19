@@ -6,6 +6,68 @@ CI and publishes the wheels (`.github/workflows/`).
 
 ## Unreleased
 
+- **Lighting is in the Camera window, as a lamp dial** (`lamp.rs`), no longer in View options.
+  An ivory ball lit as the model is, in the thermal-motion knob's bakelite, with a brass lamp
+  to drag: the angle round the dial sets where the light comes from, the distance in from the
+  rim how high it stands. Three small knobs set fill, rim and outline for the ground on screen;
+  a push-button restores the defaults. No scales; hover for values. Lighting still lasts the
+  session. A focused knob keeps the arrow keys instead of passing focus on.
+- **Export lists every run of the session** (energy, termination, saved or not, which is on
+  screen), each with View and Save..., and Save all unsaved... writes them into a folder as
+  `<design>_run<n>.rtrun`, never over a file already there. Each run's run file is kept as it
+  finishes, so any run saves as it was solved; Cmd+S saves the run on screen, and the Export
+  badge counts the runs the list marks not saved. Load run is gone from Export.
+- **One Open... for every file the app reads**, told apart by type and the files beside it,
+  with the kinds listed under it (`rnatwine_run::open`): design files and pyFuRNAce `.json`
+  open as designs, PDB/mmCIF and oxRNA configurations are imported, and an `.rtrun` opens its
+  design under the run's settings and restores the run: its case built as a score builds it
+  and measured at its coordinates, not solved again. The status gives its energy as saved, or
+  as scored under this version beside the saved one. It replaces File... and Import structure....
+- **Compare runs** (Inspect > Compare, `rnatwine compare --reference <run>.rtrun`): the run on
+  screen against another run of the session or a run file. A run of the same design is matched
+  nucleotide for nucleotide (RMSD of the nucleotide sites after superposition, the largest
+  deviation, the overlay and the colors); an assembly's identical copies are tried under each
+  labelling and the one used is said. A run of another design goes through the sequence match,
+  else the shape fit. The comparison follows the run on screen, not the latest solve.
+- Fixed: Export's relaxed `.dat`, relaxed pyFuRNAce `.json` and full-atom PDB wrote the latest
+  run whatever run was on screen; they now write the run on screen, an earlier one from its own
+  case restored from its run file.
+- Fixed: viewing an earlier run measured it on the latest run's case whenever the nucleotide
+  counts matched. A run solved under another model (flags beyond those choosing the start,
+  assembly, junction state, loop roles, reference) is now restored and drawn on its own case.
+- **Compare with experiment (Inspect > Compare, `rnatwine compare`).** A PDB/mmCIF structure
+  or an MRC/CCP4 map: sequence-matched chains give a C1' RMSD after superposition; anything
+  else, and maps, a rigid ICP fit (mirror image tried for maps), with the mean distance, the
+  share inside the contour and the share of the reference covered. The reference is drawn over
+  the model and a color mode shows each nucleotide's distance. Replaces the placeholder tab.
+- **Exported images have the screen's colors.** The window's surface is not sRGB, so the
+  offscreen target is `Rgba8Unorm` too (it was `Rgba8UnormSrgb`, which encoded the colors a
+  second time and gave a paler picture); the CPU rasteriser writes its colors as given.
+- **Thermal motion** (was Breathe): one control, the mode amplitude as a share of
+  sqrt(kT/lambda) at 310 K, set with a pointer knob (`knob.rs`); turning it up starts the motion.
+  The mode search widens (52, 104, 208, 320 modes) until eight collective modes are found, so
+  a design whose lowest modes are loose loops and unstable modes still gets motions of the
+  whole. The "floppy modes limited" note is gone (a drawing safeguard, not a finding).
+- **Plain tubes** for the twine view (View options, remembered).
+- **Full-atom view: phosphate oxygens bonded.** The placement templates name them `OP1`/`OP2`
+  and the bond table `O1P`/`O2P`; lookups now go by the normalized name, so they no longer
+  float free.
+- **PDB and mmCIF exports use modern atom names** (`OP1`, `OP2`, `OP3`, `C1'`) whatever the
+  template or library wrote; mmCIF quotes primed names.
+- The nucleotide card's context ladder colors the bracketed nucleotide and its partner as the
+  rings in the view are; the View options text is shorter.
+
+- **Driver-first closing of clasps (`kl_close_order`, `kl_close_keys`).** Under
+  `kl_close_order = "driver_first"` a tile's clasps (loops with role close that the drawing
+  leaves open) close one stage at a time before the usual solves: the driver alone, the others
+  given the role open, each next stage adding one, in the order `kl_close_keys` names, else the
+  nearest first. The schedule only: the usual solves carry every loop, so the energy function and
+  `score` are unchanged and the final energy compares with a `together` run's. A driver not
+  seated after its stage sets the stages aside; the report's `kl close order` lines say so.
+  `"together"` (the default) is the schedule as before, bit for bit. *Code:* `kl_close`,
+  `session::close_in_order`, `config::KlCloseOrder`; a two-clasp fixture
+  (`rnatwine_fixture::two_open_loops`).
+
 - **Solver speed; results unchanged (refactor step R15).** The pooled evaluation claims its terms
   longest first, by each term's time in the previous evaluation, and sums the term buffers on all
   of its threads in chunks, each entry still adding its terms in the serial order. The gradient

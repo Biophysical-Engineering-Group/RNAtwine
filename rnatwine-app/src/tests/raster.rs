@@ -109,6 +109,18 @@ fn the_colour_gradient_runs_along_the_bond() {
 }
 
 #[test]
+fn the_ground_is_written_as_given_as_the_window_stores_it() {
+    let img = render(
+        &DrawData::default(),
+        &Uniforms::new(&Mat4::identity(), &Mat4::identity(), 8.0, 8.0),
+        8,
+        8,
+        [0.5, 0.25, 1.0],
+    );
+    assert_eq!(&img.rgba[..4], &[128, 64, 255, 255]);
+}
+
+#[test]
 fn an_empty_scene_renders_pure_background() {
     let img = render(
         &DrawData::default(),

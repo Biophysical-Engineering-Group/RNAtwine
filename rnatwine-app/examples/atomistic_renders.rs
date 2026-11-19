@@ -45,9 +45,9 @@ fn shot(scene: &Scene, data: &rnatwine_app::render::DrawData, name: &str) -> (f6
         H,
         [f32::from(bg[0]) / 255.0, f32::from(bg[1]) / 255.0, f32::from(bg[2]) / 255.0],
     );
-    // Background is sampled from a corner pixel of the rendered image, not the
-    // palette constant, since the clear colour goes through the rasteriser's own
-    // transfer and comparing against the palette value would count every pixel as ink.
+    // Background is sampled from a corner pixel of the rendered image rather than taken
+    // from the palette constant, so the ink measure does not depend on how the rasteriser
+    // writes its colours.
     let corner = [img.rgba[0], img.rgba[1], img.rgba[2]];
     let ink = img.ink_fraction(corner, 8);
     let p = out_dir().join(format!("{name}.png"));

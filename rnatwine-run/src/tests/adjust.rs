@@ -323,3 +323,78 @@ fn two_replays_of_one_design_in_one_process_never_share_a_folder() {
     assert_eq!(distinct.len(), dirs.len(), "{dirs:?}");
     assert!(dirs.iter().all(|d| d.to_string_lossy().ends_with("-6HBC_prog")));
 }
+
+#[test]
+fn a_json_opens_as_its_fresh_export_and_is_otherwise_converted_beside_it() {
+    let d = scratch("json");
+    let json = d.join("tri.json");
+    std::fs::write(&json, "{}").unwrap();
+    assert_eq!(json_design_dir(&json), d.join("tri"));
+    // Nothing exported yet: it is to be converted.
+    assert_eq!(json_export(&json), None);
+    // An earlier conversion in its folder, written after it, opens as it is.
+    let conv = json_design_dir(&json);
+    std::fs::create_dir_all(&conv).unwrap();
+    design_in(&conv, "tri");
+    assert_eq!(json_export(&json), Some(conv.join("tri.dat")));
+    // pyFuRNAce's own export beside it comes first; the .dat alone is not a design.
+    std::fs::write(d.join("tri.dat"), "").unwrap();
+    assert_eq!(json_export(&json), Some(conv.join("tri.dat")));
+    design_in(&d, "tri");
+    assert_eq!(json_export(&json), Some(d.join("tri.dat")));
+    // Saved again in pyFuRNAce after both: neither export is the design any more.
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+    std::fs::File::options().write(true).open(&json).unwrap().set_modified(later).unwrap();
+    assert_eq!(json_export(&json), None);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// The conversion through a real pyFuRNAce, when [`PYTHON_ENV`] names one: the library's
+/// 5HTA `.json` written as a design of its 544 nucleotides.
+#[test]
+fn a_json_converts_through_pyfurnace_when_one_is_named() {
+    let Some(python) = std::env::var_os(PYTHON_ENV).map(PathBuf::from) else {
+        eprintln!("{PYTHON_ENV} not set: the conversion is not tried");
+        return;
+    };
+    let lib = Path::new(env!("CARGO_MANIFEST_DIR")).join("../library/designs/5HTA/5HTA.json");
+    let d = scratch("json-convert");
+    let json = d.join("5HTA.json");
+    std::fs::copy(&lib, &json).unwrap();
+    let dat = convert_json(&python, &json).unwrap();
+    assert_eq!(dat, d.join("5HTA").join("5HTA.dat"));
+    let f = DesignFiles::discover(&dat).unwrap();
+    assert_eq!(f.sequence().len(), 544);
+    assert_eq!(json_export(&json), Some(dat));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A slid loop saved with a pyFuRNAce named in [`PYTHON_ENV`]: the edits log replays through
+/// it, so the saved design has its `.json`, of the same sequence.
+#[test]
+fn a_slid_loop_saves_and_replays_through_pyfurnace_when_one_is_named() {
+    let Some(python) = std::env::var_os(PYTHON_ENV).map(PathBuf::from) else {
+        eprintln!("{PYTHON_ENV} not set: the replay is not tried");
+        return;
+    };
+    let lib = Path::new(env!("CARGO_MANIFEST_DIR")).join("../library/designs/5HTA");
+    let d = scratch("slide-replay");
+    for f in std::fs::read_dir(&lib).unwrap().flatten().filter(|f| f.path().is_file()) {
+        std::fs::copy(f.path(), d.join(f.file_name())).unwrap();
+    }
+    let files = DesignFiles::discover(&d.join("5HTA.dat")).unwrap();
+    let work = d.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let (mut e, _) = Editor::open_native(&files, &work, "5HTA").unwrap();
+    assert_eq!(e.describe(137).unwrap().slide.map(|s| s[0] > 0), Some(true));
+    let slid = e.slide(137, true).unwrap();
+    assert!(slid.line().contains("slid 1 bp"), "{}", slid.line());
+    let out = d.join("saved");
+    let (n, note) = e.save(&out, "5HTA_slid", Some(&python)).unwrap();
+    assert_eq!(n, 544);
+    assert!(note.as_deref().is_some_and(|t| t.contains("written by pyFuRNAce")), "{note:?}");
+    let saved = DesignFiles::discover(&out.join("5HTA_slid.dat")).unwrap();
+    assert!(out.join("5HTA_slid.json").is_file());
+    assert_eq!(saved.sequence().len(), 544);
+    let _ = std::fs::remove_dir_all(&d);
+}

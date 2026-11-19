@@ -75,3 +75,30 @@ fn a_floppy_mode_is_held_where_its_backbone_steps_would_be_torn_and_a_stiff_one_
     assert_eq!(small.held(std::slice::from_ref(&floppy), &steps), 0);
     assert!((small.displacement(&[floppy], &steps, PERIOD_S / 4.0)[7] - 1e-3 * free).abs() < 1e-9);
 }
+
+#[test]
+fn a_loose_end_is_not_drawn_and_a_motion_of_the_whole_is() {
+    // Twenty nucleotides: one mode on the first alone, one on all alike, one on three.
+    let on = |k: usize| {
+        let mut v = vec![0.0; 60];
+        (0..k).for_each(|i| v[3 * i] = 1.0 / (k as f64).sqrt());
+        v
+    };
+    let (end, whole, part) = (mode(1e-4, on(1)), mode(1e-2, on(20)), mode(2e-2, on(3)));
+    assert!((moved(&end) - 1.0).abs() < 1e-9 && (moved(&whole) - 20.0).abs() < 1e-9);
+    let kept = collective(vec![end, whole.clone(), part.clone()]);
+    assert_eq!(kept, vec![whole, part]);
+    assert_eq!(search_size(1), SPREAD_MODES + LOCAL_PER_COPY);
+    assert_eq!(search_size(0), search_size(1));
+    assert_eq!(search_size(100), SEARCH_MAX);
+    // Widened by doubling to the cap, then no further.
+    let mut k = search_size(1);
+    let mut seen = vec![k];
+    while let Some(w) = widened(k) {
+        assert!(w > k);
+        k = w;
+        seen.push(k);
+    }
+    assert_eq!(*seen.last().unwrap(), SEARCH_MAX);
+    assert_eq!(seen, [52, 104, 208, 320]);
+}

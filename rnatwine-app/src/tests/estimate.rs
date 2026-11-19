@@ -7,33 +7,26 @@ fn rec(design: &str, what: &str, nt: usize, seconds: f64) -> Record {
 }
 
 #[test]
-fn the_law_gives_the_times_it_was_fitted_to_within_its_spread() {
-    // Nucleotides and seconds of the nine designs timed for the fit.
-    let timed = [
-        (91, 0.56),
-        (118, 0.51),
-        (152, 1.76),
-        (206, 3.56),
-        (317, 4.99),
-        (491, 7.67),
-        (638, 13.42),
-        (968, 32.69),
-        (1312, 25.80),
-    ];
+fn the_jobs_timed_again_fall_in_the_range_for_their_size() {
+    // Nucleotides and this version's seconds (wall, default threads) for the five paper jobs
+    // timed again: 5HTA tile, 6HBC_prog, 5HTB_3X sheet, 6HB-C dimer, Strip chain of eight.
+    let timed = [(544, 12.8), (720, 18.5), (1312, 30.0), (1440, 282.4), (3928, 1054.2)];
     for (nt, s) in timed {
-        let ratio: f64 = s / by_size(nt);
-        assert!(ratio < SPREAD + 0.02 && ratio > 1.0 / (SPREAD + 0.02), "{nt} nt: {ratio:.2}");
+        let e = expect("x", "Relax tile", nt, &[]);
+        // The range holds 80 % of the paper's runs; these sit in it or within a tenth of it.
+        assert!(s > e.low / 1.1 && s < e.high * 1.1, "{nt} nt: {s} s against {e:?}");
     }
 }
 
 #[test]
-fn with_no_earlier_relax_the_law_stands_with_its_spread() {
+fn with_no_earlier_relax_the_law_stands_with_its_range() {
     let e = expect("a", "Relax tile", 1000, &[]);
     assert!((e.seconds - by_size(1000)).abs() < 1e-9);
-    assert!(
-        (e.high / e.seconds - SPREAD).abs() < 1e-9 && (e.seconds / e.low - SPREAD).abs() < 1e-9
-    );
+    assert!((e.low / e.seconds - LOW).abs() < 1e-9 && (e.high / e.seconds - HIGH).abs() < 1e-9);
     assert_eq!(e.same, 0);
+    // The paper's line, for this version.
+    let paper = PAPER_BASE_S * 1000f64.powf(EXPONENT);
+    assert!((e.seconds / paper - SINCE_PAPER).abs() < 1e-9);
 }
 
 #[test]
@@ -79,13 +72,24 @@ fn a_duration_is_worded_as_coarsely_as_an_estimate_deserves() {
 }
 
 #[test]
+fn a_range_is_worded_with_one_unit_where_it_can() {
+    assert_eq!(span_words(30.0, 400.0), "30 s to 6.5 min");
+    assert_eq!(span_words(130.0, 540.0), "2 to 9 min");
+    assert_eq!(span_words(10.0, 40.0), "10 to 40 s");
+    assert_eq!(span_words(2.0, 14.0), "under 15 s");
+    assert_eq!(span_words(1000.0, 4600.0), "17 min to 1 h 20 min");
+    assert_eq!(span_words(60.0, 62.0), "1 min");
+}
+
+#[test]
 fn the_lines_say_the_wait_before_and_the_time_against_it_during() {
-    let fresh = Expect { seconds: 60.0, low: 33.0, high: 108.0, same: 0 };
-    assert_eq!(ahead_line(&fresh), "about 1 min");
-    assert_eq!(progress_line(42.0, &fresh), "0:42 of about 1 min");
-    assert_eq!(progress_line(200.0, &fresh), "3:20 so far, longer than the 1 min expected");
-    let again = Expect { same: 2, ..fresh };
+    let fresh = Expect { seconds: 60.0, low: 15.6, high: 228.0, same: 0 };
+    assert_eq!(ahead_line(&fresh), "usually 15 s to 4 min");
+    assert_eq!(progress_line(42.0, &fresh), "0:42 so far, usually 15 s to 4 min");
+    assert_eq!(progress_line(300.0, &fresh), "5:00 so far, longer than the usual 15 s to 4 min");
+    let again = Expect { seconds: 60.0, low: 48.0, high: 75.0, same: 2 };
     assert_eq!(ahead_line(&again), "about 1 min, as last time");
+    assert_eq!(progress_line(42.0, &again), "0:42 of about 1 min");
     assert_eq!(progress_line(200.0, &again), "3:20 so far, longer than the 1 min last time");
 }
 

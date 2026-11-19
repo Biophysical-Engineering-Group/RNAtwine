@@ -55,6 +55,11 @@ fn ramp_stops(stops: &[u32], t: f32) -> Rgb {
 pub const TWINES: [(&str, u32); 3] =
     [("jute", palette::TWINE), ("sisal", 0xd6_c0_95), ("hemp", 0xb7_a4_80)];
 
+/// The coarse style's strand colours when nothing is mapped onto it, sapphire first; an
+/// assembly's copies take them in turn as the twines do ([`cycle_of_copies`]).
+pub const PLAINS: [(&str, u32); 3] =
+    [("sapphire", palette::STRAND), ("gold", 0xd9_a4_3c), ("jade", 0x2e_9e_7b)];
+
 /// Which twine each copy of an assembly is drawn in, as indices into [`TWINES`], so that
 /// copies joined to each other differ where three twines allow it. `joined` is the pairs
 /// of copies that share a join. Copies are taken in order, each given the first twine,
@@ -63,7 +68,18 @@ pub const TWINES: [(&str, u32); 3] =
 /// the third for its last copy. A copy joined to all three takes them in turn.
 #[must_use]
 pub fn twine_of_copies(first: usize, copies: usize, joined: &[(usize, usize)]) -> Vec<usize> {
-    let n = TWINES.len();
+    cycle_of_copies(first, copies, joined, TWINES.len())
+}
+
+/// [`twine_of_copies`] over a list of `n` colours: indices into it.
+#[must_use]
+pub fn cycle_of_copies(
+    first: usize,
+    copies: usize,
+    joined: &[(usize, usize)],
+    n: usize,
+) -> Vec<usize> {
+    let n = n.max(1);
     let mut out: Vec<usize> = Vec::with_capacity(copies);
     for k in 0..copies {
         let taken = |c: usize| {
@@ -135,13 +151,16 @@ pub fn thermal(t: f32) -> Rgb {
 
 /// Cap of the flexibility ramp, nm: a harmonic RMSF at or above it is drawn at the ramp's end.
 /// A display choice, not a fit.
-pub const FLEX_CAP_NM: f32 = 1.0;
+const FLEX_STOPS: [u32; 4] = [0x1f_6f_8b, 0xd6_c9_8f, 0xf0_8c_28, 0xe0_1b_00];
 
-/// The [`thermal`] stops without its gamma, for a harmonic RMSF in nm against [`FLEX_CAP_NM`]:
-/// the RMSF of a stiff nucleotide is well above zero, so lifting small values would crowd it.
+/// A harmonic RMSF in nm on the flexibility ramp, teal at `lo` to red at `hi`, on a log
+/// scale. RMSF spreads by factors, and each design has its own range (a lone tile's runs from
+/// about 0.35 to 1.5 nm, a dimer's from 1 to 40), so the ramp spans the design's range
+/// ([`crate::scene::Scene::rmsf_range`]) rather than a fixed cap.
 #[must_use]
-pub fn flexibility(rmsf_nm: f32) -> Rgb {
-    ramp_stops(&[0x1f_6f_8b, 0xd6_c9_8f, 0xf0_8c_28, 0xe0_1b_00], rmsf_nm / FLEX_CAP_NM)
+pub fn flexibility(rmsf_nm: f32, lo: f32, hi: f32) -> Rgb {
+    let t = if lo > 0.0 && hi > lo { (rmsf_nm.max(lo) / lo).ln() / (hi / lo).ln() } else { 0.0 };
+    ramp_stops(&FLEX_STOPS, t)
 }
 
 /// Sapphire to sand to gold along a strand, `t` 0 at the 5' end and 1 at the 3' end. Lightness

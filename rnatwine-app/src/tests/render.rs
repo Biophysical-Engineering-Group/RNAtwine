@@ -1,6 +1,21 @@
 use super::*;
 
 #[test]
+fn offscreen_images_store_the_shader_output_as_the_window_does() {
+    // The window's surface is not sRGB (egui-wgpu's preferred format), so an sRGB offscreen
+    // target would encode the colours twice and an exported image would be paler than the view.
+    assert!(!OFFSCREEN_FORMAT.is_srgb());
+    assert_eq!(
+        eframe::egui_wgpu::preferred_framebuffer_format(&[
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            wgpu::TextureFormat::Bgra8Unorm,
+        ])
+        .ok(),
+        Some(wgpu::TextureFormat::Bgra8Unorm)
+    );
+}
+
+#[test]
 fn uniform_block_matches_the_wgsl_layout_contract() {
     // 3 mat4 (192) + 3 vec4 (48) = 240 bytes, every member 16-B aligned.
     assert_eq!(std::mem::size_of::<Uniforms>(), 240);

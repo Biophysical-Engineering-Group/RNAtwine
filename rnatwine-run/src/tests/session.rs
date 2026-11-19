@@ -682,11 +682,13 @@ fn conformers_solve_side_by_side_only_when_each_solve_takes_one_core() {
         1,
         "an unreadable size counts as large"
     );
-    // The thread cap bounds all of these, and says so.
+    // A thread budget sets how many, above or below half the cores, and says so.
     assert_eq!(conformer_workers(9, 1120, 18, Some(3)).0, 3);
-    assert!(conformer_workers(9, 1120, 18, Some(3)).1.contains("thread cap"));
+    assert!(conformer_workers(9, 1120, 18, Some(3)).1.contains("thread budget"));
     assert_eq!(conformer_workers(9, 1120, 64, Some(2)).0, 2);
-    assert_eq!(conformer_workers(9, 1120, 18, Some(64)).0, 9, "a cap never adds");
+    assert_eq!(conformer_workers(20, 1120, 18, Some(16)).0, 16, "above half the cores");
+    assert_eq!(conformer_workers(9, 1120, 18, Some(64)).0, 9, "never more than there are");
+    assert_eq!(conformer_workers(20, 1120, 18, Some(64)).0, 18, "never more than the cores");
     assert_eq!(conformer_workers(9, big, 64, Some(1)).0, 1);
 }
 
@@ -820,6 +822,7 @@ fn an_assembly_places_every_copy_from_the_import_atoms_in_the_import_frame() {
         None,
         &BuildSpec::Assembled(&spec),
         PhaseGate::Start(None),
+        Baseline::Run,
         None,
         &[],
         None,
@@ -890,6 +893,7 @@ fn an_assembly_export_repeats_the_designs_letters_for_every_copy() {
         None,
         &BuildSpec::Assembled(&spec),
         PhaseGate::Start(None),
+        Baseline::Run,
         None,
         &[],
         None,
@@ -1035,9 +1039,19 @@ fn the_strain_reference_is_the_lower_of_the_lone_copy_and_the_copies_cut_from_th
     let cut = Positions::from_rows(&(0..l).map(|i| s.pos.row(i)).collect::<Vec<_>>());
     let score_ref = |f: &Flags| {
         let unrestrained = BuildSpec::Unrestrained(&keys, &[]);
-        let mut b = build_for(&files, f, None, &unrestrained, PhaseGate::Off, None, &[], None)
-            .expect("builds")
-            .expect("not canceled");
+        let mut b = build_for(
+            &files,
+            f,
+            None,
+            &unrestrained,
+            PhaseGate::Off,
+            Baseline::Run,
+            None,
+            &[],
+            None,
+        )
+        .expect("builds")
+        .expect("not canceled");
         pipeline::score_at(&mut b.case, f, &mut AssemblyState::default(), &cut)
             .expect("scores")
             .energy
@@ -1048,6 +1062,7 @@ fn the_strain_reference_is_the_lower_of_the_lone_copy_and_the_copies_cut_from_th
         None,
         &BuildSpec::Assembled(&spec),
         PhaseGate::Off,
+        Baseline::Run,
         None,
         &[],
         None,
@@ -1128,6 +1143,7 @@ fn a_copy_declaring_its_own_letters_is_exported_with_them_and_its_mismatched_pai
         None,
         &BuildSpec::Assembled(&spec),
         PhaseGate::Start(None),
+        Baseline::Run,
         None,
         &[],
         None,
@@ -1374,6 +1390,7 @@ fn a_gradient_check_of_the_fixture_ring_reports_every_term_and_flags_none() {
                 None,
                 &BuildSpec::Assembled(&spec),
                 PhaseGate::Off,
+                Baseline::Run,
                 None,
                 &[],
                 None,
@@ -1412,6 +1429,7 @@ fn a_start_just_above_the_gradient_stop_takes_the_full_schedule() {
         None,
         &BuildSpec::Assembled(&spec),
         PhaseGate::Off,
+        Baseline::Run,
         None,
         &[],
         None,
@@ -1453,10 +1471,19 @@ fn the_same_coordinates_score_the_same_whatever_gate_the_start_had() {
         .expect("not canceled");
     assert_eq!(s.phase_scheduled.len(), 3, "the first solve held the joins");
     let at = |gate: PhaseGate| {
-        let mut b =
-            build_for(&files, &flags, None, &BuildSpec::Assembled(&spec), gate, None, &[], None)
-                .expect("builds")
-                .expect("not canceled");
+        let mut b = build_for(
+            &files,
+            &flags,
+            None,
+            &BuildSpec::Assembled(&spec),
+            gate,
+            Baseline::Run,
+            None,
+            &[],
+            None,
+        )
+        .expect("builds")
+        .expect("not canceled");
         let n = b.case.phase_free_loops.len();
         let e = pipeline::score_at(&mut b.case, &flags, &mut AssemblyState::default(), &s.pos)
             .expect("scores")
@@ -1494,11 +1521,20 @@ fn a_ring_is_gated_the_same_through_the_direct_api_as_through_the_session() {
     for (flags, held, moved) in [(ring, 3, true), (walk, 0, false)] {
         assert!(flags.assembly_symmetric);
         let build = BuildSpec::Assembled(&spec);
-        let session =
-            build_for(&files, &flags, None, &build, PhaseGate::Start(None), None, &[], None)
-                .expect("builds")
-                .expect("not canceled")
-                .case;
+        let session = build_for(
+            &files,
+            &flags,
+            None,
+            &build,
+            PhaseGate::Start(None),
+            Baseline::Run,
+            None,
+            &[],
+            None,
+        )
+        .expect("builds")
+        .expect("not canceled")
+        .case;
         let loops = loop_roles_joined(&files, &spec.sites_joined_across()).expect("roles");
         let mut opts = options_for(&flags, None, &loops, spec.copies);
         opts.symmetric_ring = true;
@@ -1579,10 +1615,20 @@ fn the_same_coordinates_score_the_same_in_every_term_whatever_the_placement() {
     let set = ring3_flags(false);
     let fit = Flags { assembly_expand: false, ..set.clone() };
     let build = |f: &Flags| {
-        build_for(&files, f, None, &BuildSpec::Assembled(&spec), PhaseGate::Off, None, &[], None)
-            .expect("builds")
-            .expect("not canceled")
-            .case
+        build_for(
+            &files,
+            f,
+            None,
+            &BuildSpec::Assembled(&spec),
+            PhaseGate::Off,
+            Baseline::Run,
+            None,
+            &[],
+            None,
+        )
+        .expect("builds")
+        .expect("not canceled")
+        .case
     };
     let (mut a, mut b) = (build(&set), build(&fit));
     assert_eq!(a.pos_built, b.pos_built, "one build");
@@ -1664,6 +1710,7 @@ fn final_case_for(
         None,
         &BuildSpec::Assembled(spec),
         PhaseGate::Off,
+        Baseline::Run,
         None,
         &[],
         None,
@@ -1706,6 +1753,7 @@ fn every_ring_start_placement_builds_one_edge_set_and_scores_its_own_relax() {
             None,
             &BuildSpec::Assembled(&spec),
             PhaseGate::Off,
+            Baseline::Run,
             None,
             &[],
             None,
@@ -2038,21 +2086,22 @@ fn the_seed_levels_nest_and_unknown_counts_are_refused() {
 }
 
 #[test]
-fn flexibility_keeps_the_positive_modes_of_the_spread_and_leaves_the_model_alone() {
+fn flexibility_keeps_the_soft_motions_of_the_whole_and_leaves_the_model_alone() {
     let fx = rnatwine_fixture::labelled("session-flexibility", "closed");
     let files = DesignFiles::discover(&fx.dat).expect("fixture discovers");
     let s = solve_blocking(&files, &Flags::adopted(), None, None, None)
         .expect("solves")
         .expect("a result");
     let n = s.pos.len();
-    let f = flexibility(s.case.model.clone(), &s.pos).expect("flexibility");
+    let f = flexibility(s.case.model.clone(), &s.pos, 1).expect("flexibility");
     assert_eq!(f.spread.rmsf_nm.len(), n);
-    assert_eq!(f.modes.len(), f.spread.modes.iter().filter(|(_, how)| *how == '+').count());
-    assert!(!f.modes.is_empty(), "a relaxed design has soft modes");
+    assert!(!f.modes.is_empty(), "a relaxed design has soft motions of the whole");
+    let share = crate::breathe::COLLECTIVE_SHARE * n as f64;
+    assert!(f.modes.iter().all(|m| crate::breathe::moved(m) >= share));
     assert!(f.modes.iter().all(|m| m.lambda > 0.0 && m.vector.len() == 3 * n));
     assert!(f.modes.windows(2).all(|w| w[0].lambda <= w[1].lambda), "softest first");
     // The same model again gives the same spread: the first call changed nothing in it.
-    let again = flexibility(s.case.model.clone(), &s.pos).expect("flexibility");
+    let again = flexibility(s.case.model.clone(), &s.pos, 1).expect("flexibility");
     assert_eq!(again.spread, f.spread);
 }
 
@@ -2089,4 +2138,42 @@ fn a_loop_left_open_is_its_own_population_and_draws_no_marker_bond() {
     assert!(!u.left_open);
     assert_ne!(u.failure_mode(), FailureMode::LeftOpen);
     assert!(marker(&close) > 0, "a closing loop drawn open is spanned by a marker");
+}
+
+#[test]
+fn driver_first_closes_the_clasps_a_stage_at_a_time_under_the_same_energy() {
+    use rnatwine_core::config::KlCloseOrder;
+    use rnatwine_core::model::loop_roles::Role;
+    let fx = rnatwine_fixture::labelled("session-driver-first", "two_open");
+    let mut files = DesignFiles::discover(&fx.dat).expect("fixture discovers");
+    files.roles = Some(fx.keys.iter().map(|k| (k.clone(), Role::Close)).collect());
+    let loops = crate::session::loop_roles(&files).expect("roles");
+    assert!(loops.iter().all(|l| l.drawn_open()), "both loops are clasps");
+    let together = Flags::adopted();
+    let driver = Flags {
+        kl_close_order: KlCloseOrder::DriverFirst,
+        kl_close_keys: "loop2".into(),
+        ..together.clone()
+    };
+    let s = solve_blocking(&files, &driver, None, None, None).expect("solves").expect("a result");
+    let k = s.kl_close.as_ref().expect("the order is recorded");
+    let order: Vec<&str> = k.order.iter().map(|o| o.0.as_str()).collect();
+    assert_eq!((order, k.chosen_by), (vec!["loop2", "loop1"], "kl_close_keys"));
+    assert_eq!(k.stages.len(), 1, "one stage before the usual solves");
+    assert_eq!(k.stages[0].active, ["loop2"]);
+    assert!(k.stages[0].seated || k.note.is_some(), "a driver not seated is reported");
+    // The schedule only: the result scores to its own energy under together's flags.
+    let scored = score(&files, &together, None, None, &s.pos).expect("scores");
+    assert!(
+        (scored.scored.energy - s.energy).abs() <= 1e-9 * s.energy.abs().max(1.0),
+        "{} against {}",
+        scored.scored.energy,
+        s.energy
+    );
+    // Together takes no stage; a key that is no clasp is refused, naming the clasps.
+    let t = solve_blocking(&files, &together, None, None, None).expect("solves").expect("a result");
+    assert!(t.kl_close.is_none());
+    let wrong = Flags { kl_close_keys: "loop9".into(), ..driver };
+    let e = solve_blocking(&files, &wrong, None, None, None).err().expect("refused").to_string();
+    assert!(e.contains("loop1, loop2"), "{e}");
 }

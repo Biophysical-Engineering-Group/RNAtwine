@@ -125,6 +125,8 @@ rnatwine relax my_design.dat --config configs/adopted.toml \
 rnatwine relax my_design.dat --start other.dat    # relax from given coordinates, same model
 rnatwine score my_design.dat --coords out/d.rtrun # energy and measures at coordinates, no solve
 rnatwine map-coords mono.dat --from dimer.dat --chains A,B --out start.dat   # another import, this order
+rnatwine compare my_design.dat --coords out/d.rtrun --reference 7ptq.cif      # C1' RMSD, or fit into a map (.mrc)
+rnatwine compare my_design.dat --coords out/d.rtrun --reference out/e.rtrun   # two runs: RMSD of the nucleotide sites
 rnatwine report out/d.rtrun                       # re-print a saved run
 rnatwine export-pdb out/d.rtrun out/d.pdb         # export from a run file (or a design)
 rnatwine validate my_design.dat                   # built geometry against covalent limits
@@ -197,7 +199,7 @@ The app's tabs, panels and controls are described in [docs/app.md](docs/app.md).
 The repository carries a skill that teaches a coding agent to drive the CLI:
 [skills/rnatwine/SKILL.md](skills/rnatwine/SKILL.md). It is organized by task: relax a design
 and read the report, set loop roles and clasp isomers, build dimers, rings, tubes and sheets,
-import a PDB or mmCIF, compare a model with an experimental structure, edit lengths, grow
+import a PDB or mmCIF, compare a model with an experimental structure or another run, edit lengths, grow
 dendrimers, run A/B tests and export for other tools. A helper script covers batches, reports,
 configs and C1′ RMSD. [AGENTS.md](AGENTS.md) points any agent there, with the build, test and
 reporting rules for changing the code.

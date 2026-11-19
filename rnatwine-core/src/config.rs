@@ -120,6 +120,44 @@ impl JunctionStates {
     }
 }
 
+/// The order a tile's clasps close in (`session` stages, `kl_close`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KlCloseOrder {
+    /// Every clasp closes in the same solves.
+    Together,
+    /// One clasp first, alone; the others join one stage at a time.
+    DriverFirst,
+}
+
+impl KlCloseOrder {
+    /// Every accepted name, in the order a panel offers them.
+    pub const NAMES: [&'static str; 2] = ["together", "driver_first"];
+
+    /// The config name.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Together => Self::NAMES[0],
+            Self::DriverFirst => Self::NAMES[1],
+        }
+    }
+
+    /// Parse a config name.
+    ///
+    /// # Errors
+    /// [`Error::Inconsistent`] for anything but a name in [`Self::NAMES`].
+    pub fn parse(s: &str) -> Result<Self> {
+        match s {
+            "together" => Ok(Self::Together),
+            "driver_first" => Ok(Self::DriverFirst),
+            other => Err(Error::Inconsistent(format!(
+                "kl_close_order = {other:?} is not one of {:?}",
+                Self::NAMES
+            ))),
+        }
+    }
+}
+
 /// The adopted flag set. A field's name doubles as its `[flags]` TOML key.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Flags {
@@ -159,6 +197,13 @@ pub struct Flags {
     /// Loop keys, comma-separated, whose clasp closes in the other of its two isomers
     /// (`model::clasp`); empty for every clasp as drawn.
     pub clasp_isomer_other: String,
+    /// The order a tile's clasps (loops with role close that the drawing leaves open) close
+    /// in: together, or one first and the rest one stage at a time. The schedule only: the
+    /// energy function and `score` are unchanged.
+    pub kl_close_order: KlCloseOrder,
+    /// Under `driver_first`, the clasps' closing order, comma-separated loop keys; empty: the
+    /// clasp whose halves are nearest where the run starts first.
+    pub kl_close_keys: String,
     /// After the relax, relax again from its result as a final crossover stage: the crossover
     /// bend on, the propeller rested 16 degrees off the drawing at
     /// `propeller_scale` 1.5, the domain-bend drive off.
@@ -298,6 +343,8 @@ impl Default for Flags {
 
             clasp_scale: 0.01,
             clasp_isomer_other: String::new(),
+            kl_close_order: KlCloseOrder::Together,
+            kl_close_keys: String::new(),
             xo_stage: true,
             xo_final: false,
             stall_kicks: 3,
@@ -725,6 +772,44 @@ pub static FLAGS: &[FlagSpec] = &[
              duplex's axis. Both turns are needed; either alone leaves strain in the loop terms. \
              Samples hold a mix, so which one to model is the user's choice. A key naming no \
              loop of the design is refused when the design is built.",
+        ),
+    },
+    FlagSpec {
+        name: "kl_close_order",
+        get: |f| FlagValue::Text(f.kl_close_order.as_str().to_string()),
+        set: |f, v| {
+            f.kl_close_order = KlCloseOrder::parse(&v.text()?)?;
+            Ok(())
+        },
+        help: "session (kl_close) - \"together\" (adopted) closes every clasp in the same solves; \
+               \"driver_first\" closes one first, alone, and adds the others one stage at a time",
+        note: Some(
+            "The schedule only: the energy function and score are unchanged, so the final \
+             energy compares with a together run's. A clasp is a loop with role close that the \
+             drawing leaves open (its halves more than 2 nm apart) and the run's start has not \
+             closed. With two or more, driver_first runs one solve per clasp but the last before \
+             the usual solves: the first with only the driver closing (the others given the \
+             role open), each next with one more, in the order kl_close_keys gives, else the \
+             nearest first. Parallel clasps closed all at once can wind around each other; one \
+             at a time, each closes against what the ones before it hold. If the driver is not \
+             seated after its stage (register formed, or its mean rung within 1.5 A of its \
+             target), the clasps close together from the run's start, and the report says so.",
+        ),
+    },
+    FlagSpec {
+        name: "kl_close_keys",
+        get: |f| FlagValue::Text(f.kl_close_keys.clone()),
+        set: |f, v| {
+            f.kl_close_keys = v.text()?;
+            Ok(())
+        },
+        help: "session (kl_close) - under driver_first, the clasps' closing order, \
+               comma-separated loop keys",
+        note: Some(
+            "Empty (the default): the clasp whose halves are nearest where the run starts \
+             first, ties in the design's order. Clasps not named close after the named ones, \
+             nearest first. A key that is not a clasp of the run is refused when it starts, \
+             naming the clasps.",
         ),
     },
     FlagSpec {
@@ -1406,6 +1491,13 @@ impl Flags {
                  from, so the flag would be a silent no-op. To fold with this template set \
                  kl_weld_motif = false as well",
                 self.kl_template_source.as_str()
+            )));
+        }
+        if self.kl_close_order == KlCloseOrder::Together && !self.kl_close_keys.trim().is_empty() {
+            return Err(Error::Inconsistent(format!(
+                "kl_close_keys = {:?} orders the clasps under kl_close_order = \"driver_first\"; \
+                 with \"together\" every clasp closes at once and the order would do nothing",
+                self.kl_close_keys
             )));
         }
         if self.kl_weld_motif && self.kl_formed_rest {

@@ -288,6 +288,26 @@ pub struct Spread {
 /// basis above one half with curvature below [`RIGID_LAMBDA_PN_NM`], or above 0.9 with
 /// curvature below ten times that), the negative ones and
 /// the undetermined ones (below [`SPREAD_FLOOR_PN_NM`]) removed.
+/// How [`thermal_spread`] takes a mode found at a structure whose [`rigid_basis`] is `rigid`:
+/// `'r'` rigid (share in the rigid basis above one half with curvature below
+/// [`RIGID_LAMBDA_PN_NM`], or above 0.9 with curvature below ten times that), `'-'` negative,
+/// `'0'` undetermined (below [`SPREAD_FLOOR_PN_NM`]), `'+'` positive.
+#[must_use]
+pub fn mode_kind(m: &Mode, rigid: &[Vec<f64>]) -> char {
+    let share = share_in(&m.vector, rigid);
+    if (share > 0.5 && m.lambda.abs() < RIGID_LAMBDA_PN_NM)
+        || (share > 0.9 && m.lambda.abs() < 10.0 * RIGID_LAMBDA_PN_NM)
+    {
+        'r'
+    } else if m.lambda < NEGATIVE_CURVATURE_PN_NM {
+        '-'
+    } else if m.lambda < SPREAD_FLOOR_PN_NM {
+        '0'
+    } else {
+        '+'
+    }
+}
+
 pub fn thermal_spread(h: &SymCsc, pos: &Positions) -> Result<Spread, LdltFailure> {
     let n3 = h.dim;
     let (modes, _) = lowest_modes(h, SPREAD_MODES)?;
@@ -315,18 +335,7 @@ pub fn thermal_spread(h: &SymCsc, pos: &Positions) -> Result<Spread, LdltFailure
     let mut kinds = Vec::with_capacity(modes.len());
     let mut undetermined = vec![false; n3 / 3];
     for m in &modes {
-        let share = share_in(&m.vector, &rigid);
-        let kind = if (share > 0.5 && m.lambda.abs() < RIGID_LAMBDA_PN_NM)
-            || (share > 0.9 && m.lambda.abs() < 10.0 * RIGID_LAMBDA_PN_NM)
-        {
-            'r'
-        } else if m.lambda < NEGATIVE_CURVATURE_PN_NM {
-            '-'
-        } else if m.lambda < SPREAD_FLOOR_PN_NM {
-            '0'
-        } else {
-            '+'
-        };
+        let kind = mode_kind(m, &rigid);
         let lam_r = m.lambda + ridge;
         for j in 0..n3 {
             let u2 = m.vector[j] * m.vector[j];

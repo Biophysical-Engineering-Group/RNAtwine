@@ -541,8 +541,8 @@ pub enum LoopAction {
     Isomer(String, bool),
 }
 
-/// The height of a loop's row in the loop table: its controls and the line under them.
-const ROW_H: f32 = 54.0;
+/// The height of a loop's row in the loop table: one line of controls.
+const ROW_H: f32 = 28.0;
 
 fn role_cell(ui: &mut egui::Ui, l: &LoopInfo, out: &mut Vec<LoopAction>) {
     for r in [Role::Close, Role::Open, Role::Join] {
@@ -552,7 +552,8 @@ fn role_cell(ui: &mut egui::Ui, l: &LoopInfo, out: &mut Vec<LoopAction>) {
             Role::Join => "A connector to another copy: free on a lone tile, joined between copies in an assembly.",
         };
         let chosen = l.role == r && !l.undecided();
-        if ui.selectable_label(chosen, r.as_str()).on_hover_text(hint).clicked() {
+        let label = RichText::new(r.as_str()).size(ROW_TEXT);
+        if ui.selectable_label(chosen, label).on_hover_text(hint).clicked() {
             // Any touch of a row shows its loop in the view.
             out.push(LoopAction::Focus(l.key.clone()));
             if !chosen {
@@ -567,6 +568,15 @@ const ISOMER_HINT: &str =
      the six-helix bundle the clasp in this isomer gives the young conformer (7PTK), and on \
      its dimer the arrangement of 9ZCC. Applies at the next relax.";
 
+/// The text size inside the loop table's rows, points: under the body size, so a row is one
+/// short line.
+const ROW_TEXT: f32 = 14.0;
+
+/// One loop on one line of a fixed height (the long list is drawn by rows): its key, its role,
+/// its isomer, and how far apart its halves are drawn, with a dot when its role was edited.
+/// The rest of what the row used to spell out (the length, where the halves lie, where the
+/// role came from) is on the key's hover. A click on the key finds the loop in the view, and a
+/// second click turns the view to it.
 fn loop_row(
     ui: &mut egui::Ui,
     l: &LoopInfo,
@@ -575,61 +585,72 @@ fn loop_row(
     other: bool,
     out: &mut Vec<LoopAction>,
 ) {
-    // Two lines of a fixed height together (the list is drawn by rows): what to do with the
-    // loop, then what the loop is.
+    let pal = crate::theme::of(ui);
+    let warn = crate::theme::warn(ui);
+    let small = |t: &str| RichText::new(t).size(ROW_TEXT);
     ui.allocate_ui(egui::vec2(ui.available_width(), ROW_H), |ui| {
         ui.set_min_height(ROW_H);
-        ui.spacing_mut().item_spacing.y = 1.0;
-        ui.horizontal(|ui| {
-            let name = RichText::new(&l.key).monospace().strong();
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            ui.spacing_mut().interact_size.y = ROW_H - 4.0;
+            ui.spacing_mut().button_padding = egui::vec2(7.0, 1.0);
+            let [(a0, a1), (b0, b1)] = l.halves;
+            let source = if l.undecided() {
+                "needs a role before the relax".to_string()
+            } else {
+                match l.source {
+                    lr::Source::Given if l.changed() => "role edited this session".to_string(),
+                    s => format!("role: {}", s.as_str()),
+                }
+            };
+            let about = format!(
+                "{} bp, nt {a0}–{a1} and {b0}–{b1}, drawn {:.1} nm apart; {source}.\n\
+                 Click to find it in the view, again to center the view on it.",
+                l.bp, l.drawn_nm
+            );
+            let name = small(&l.key).monospace().strong();
+            let name = if l.undecided() { name.color(warn) } else { name };
             let key = ui
-                .add_sized(
-                    [56.0, crate::theme::CONTROL_H],
-                    egui::Button::new(name).selected(focused),
-                )
-                .on_hover_text("Find this loop in the view.");
+                .add_sized([46.0, ROW_H - 4.0], egui::Button::new(name).selected(focused))
+                .on_hover_text(about);
             if key.clicked() {
-                out.push(LoopAction::Focus(l.key.clone()));
+                out.push(if focused {
+                    LoopAction::Centre(l.key.clone())
+                } else {
+                    LoopAction::Focus(l.key.clone())
+                });
             }
             if focused && scroll {
                 key.scroll_to_me(Some(egui::Align::Center));
             }
-            crate::theme::segmented(ui, |ui| role_cell(ui, l, out));
-            let isomer = egui::Button::new("other isomer").selected(other);
+            egui::Frame::NONE
+                .fill(pal.window)
+                .stroke(egui::Stroke::new(1.0, pal.line))
+                .corner_radius(crate::theme::RADIUS)
+                .inner_margin(egui::Margin::same(2))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.x = 1.0;
+                    ui.horizontal(|ui| role_cell(ui, l, out));
+                });
+            let isomer = egui::Button::new(small("isomer")).selected(other);
             if ui.add(isomer).on_hover_text(ISOMER_HINT).clicked() {
                 out.push(LoopAction::Focus(l.key.clone()));
                 out.push(LoopAction::Isomer(l.key.clone(), !other));
             }
-            if focused && ui.button("center").on_hover_text("Turn the view to this loop.").clicked()
-            {
-                out.push(LoopAction::Centre(l.key.clone()));
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.add_space(64.0);
-            let dim = crate::theme::of(ui).text_dim;
-            let [(a0, a1), (b0, b1)] = l.halves;
-            ui.label(
-                RichText::new(format!("{} bp, nt {a0}-{a1} / {b0}-{b1}, drawn", l.bp))
-                    .small()
-                    .color(dim),
-            )
-            .on_hover_text("Where the two halves lie on the strand.");
-            let drawn = RichText::new(format!("{:.1} nm apart", l.drawn_nm)).small();
-            ui.label(drawn.color(if l.drawn_open() { crate::theme::warn(ui) } else { dim }))
-                .on_hover_text("Distance between the two halves in the pyFuRNAce drawing.");
-            if l.undecided() {
-                ui.label(
-                    RichText::new("needs a role").small().strong().color(crate::theme::warn(ui)),
-                )
-                .on_hover_text("This loop needs a role before the design can be relaxed.");
-            } else {
-                let src = match l.source {
-                    lr::Source::Given if l.changed() => "edited",
-                    s => s.as_str(),
-                };
-                ui.label(RichText::new(src).small().italics().color(dim));
-            }
+            // How far apart the halves are drawn, at the right, while there is room for it.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let edited = !l.undecided() && matches!(l.source, lr::Source::Given) && l.changed();
+                if edited {
+                    let (dot, _) =
+                        ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                    ui.painter().circle_filled(dot.center(), 3.5, pal.wood_fill);
+                }
+                if ui.available_width() >= 46.0 {
+                    let c = if l.drawn_open() { warn } else { pal.text_dim };
+                    ui.label(small(&format!("{:.0} nm", l.drawn_nm)).color(c))
+                        .on_hover_text("How far apart the two halves are in the drawing.");
+                }
+            });
         });
     });
 }
@@ -654,16 +675,16 @@ pub fn loop_table(
     crate::theme::section(ui, "Kissing loops");
     ui.label(
         RichText::new(format!(
-            "{} loops: {} close, {} open, {} join{}. Click a key to find its loop in the \
-                 view.",
+            "{} loops · {} close · {} open · {} join{}",
             loops.len(),
             n(Role::Close),
             n(Role::Open),
             n(Role::Join),
-            if pending > 0 { format!(", {pending} with no role yet") } else { String::new() }
+            if pending > 0 { format!(" · {pending} without a role") } else { String::new() }
         ))
         .small(),
-    );
+    )
+    .on_hover_text("Click a loop's key to find it in the view, and again to center on it.");
     if !others.is_empty() {
         ui.label(
             RichText::new(format!("Closed in the other isomer: {}", others.join(", ")))
@@ -715,7 +736,9 @@ pub fn loop_table(
         if top.is_empty() {
             ui.label(RichText::new("Every loop is closed in the drawing.").italics());
         } else {
-            ui.label(RichText::new(format!("Needs a decision ({})", top.len())).strong());
+            ui.label(
+                RichText::new(format!("Needs a decision ({})", top.len())).size(ROW_TEXT).strong(),
+            );
             if pending > 0 {
                 ui.label(
                     RichText::new(format!("{pending} loop(s) need a role before the relax."))
@@ -738,9 +761,15 @@ pub fn loop_table(
             });
             if top.len() > 1 {
                 ui.horizontal(|ui| {
-                    ui.label("all of these:");
+                    ui.spacing_mut().interact_size.y = ROW_H - 4.0;
+                    ui.spacing_mut().button_padding = egui::vec2(8.0, 1.0);
+                    ui.label(
+                        RichText::new("Set all")
+                            .size(ROW_TEXT)
+                            .color(crate::theme::of(ui).text_dim),
+                    );
                     for r in [Role::Close, Role::Open, Role::Join] {
-                        if ui.button(r.as_str()).clicked() {
+                        if ui.button(RichText::new(r.as_str()).size(ROW_TEXT)).clicked() {
                             out.push(LoopAction::Set(
                                 top.iter().map(|&i| loops[i].key.clone()).collect(),
                                 r,
@@ -899,28 +928,34 @@ pub fn start_screen(
         ui.add_space(10.0);
     }
     crate::theme::section(ui, "Set one up");
-    let groups: [(&str, &[Choice]); 3] = [
+    // One card for each kind of build, its description saying what is relaxed.
+    let kinds: [Choice; 3] = [
         (
-            "Single structure",
-            &[(AssembleMode::Copies, true, "The tile alone", "Relax this design on its own. Its kissing loops close or stay open by their roles.")],
+            AssembleMode::Copies,
+            true,
+            "The tile alone",
+            "One copy of this design, relaxed on its own. Each kissing loop closes or stays \
+             open as its role says.",
         ),
         (
-            "Assemblies of copies",
-            &[(AssembleMode::Copies, false, "Dimer, ring or chain", "Several copies joined through chosen connector loops.")],
+            AssembleMode::Copies,
+            false,
+            "Dimer, ring or chain",
+            "Two or more copies of this design, joined through the connector loops you pick: \
+             a dimer, an open chain or a closed ring.",
         ),
         (
-            "Lattices",
-            &[(AssembleMode::Lattice, false, "Tube or sheet", "A checkerboard lattice of one tile through two connector sites: a closed tube or an open sheet.")],
+            AssembleMode::Lattice,
+            false,
+            "Tube or sheet",
+            "A checkerboard lattice of this tile, joined through two connector sites: rolled \
+             into a closed tube, or laid flat as an open sheet.",
         ),
     ];
-    for (group, choices) in groups {
-        ui.label(RichText::new(group).small().color(crate::theme::of(ui).text_dim));
-        for &(mode, alone, title, blurb) in choices {
-            if card(ui, title, blurb, None) {
-                out = Some(StartChoice::Mode(mode, alone));
-            }
+    for (mode, alone, title, blurb) in kinds {
+        if card(ui, title, blurb, None) {
+            out = Some(StartChoice::Mode(mode, alone));
         }
-        ui.add_space(4.0);
     }
     out
 }

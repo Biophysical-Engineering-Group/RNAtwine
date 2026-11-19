@@ -1,5 +1,6 @@
-//! Persisted user preferences: last folder scanned, last design loaded, and the Python the
-//! Adjust tab runs pyFuRNAce with.
+//! Persisted user preferences: last folder scanned, last design loaded, the Python the
+//! Adjust tab runs pyFuRNAce with, the CPU cores relaxes use, and whether the twine is drawn as
+//! plain tubes.
 //!
 //! Stored as a hand-written flat JSON file, read leniently: a missing,
 //! truncated, or corrupt file yields [`Prefs::default`] rather than an error.
@@ -40,6 +41,10 @@ pub struct Prefs {
     pub last_design: Option<String>,
     /// The Python the Adjust tab runs pyFuRNAce with, when the user named one.
     pub pyfurnace_python: Option<PathBuf>,
+    /// The CPU cores relaxes draw on, when the user set it (`None`: half the cores).
+    pub cpu_cores: Option<usize>,
+    /// Draw the twine as plain tubes (View options).
+    pub plain_twine: bool,
 }
 
 impl Prefs {
@@ -101,8 +106,10 @@ impl Prefs {
             .pyfurnace_python
             .as_ref()
             .map_or_else(String::new, |p| escape(&p.to_string_lossy()));
+        let cores = self.cpu_cores.map_or_else(String::new, |n| n.to_string());
+        let tubes = if self.plain_twine { "1" } else { "" };
         format!(
-            "{{\n  \"last_folder\": \"{f}\",\n  \"last_design\": \"{d}\",\n  \"pyfurnace_python\": \"{py}\"\n}}\n"
+            "{{\n  \"last_folder\": \"{f}\",\n  \"last_design\": \"{d}\",\n  \"pyfurnace_python\": \"{py}\",\n  \"cpu_cores\": \"{cores}\",\n  \"plain_twine\": \"{tubes}\"\n}}\n"
         )
     }
 
@@ -110,7 +117,14 @@ impl Prefs {
     #[must_use]
     fn parse(text: &str) -> Self {
         let mut out = Self::default();
-        for (key, slot) in [("last_folder", 0), ("last_design", 1), ("pyfurnace_python", 2)] {
+        let keys = [
+            ("last_folder", 0),
+            ("last_design", 1),
+            ("pyfurnace_python", 2),
+            ("cpu_cores", 3),
+            ("plain_twine", 4),
+        ];
+        for (key, slot) in keys {
             let Some(v) = field(text, key) else { continue };
             if v.is_empty() {
                 continue;
@@ -118,7 +132,9 @@ impl Prefs {
             match slot {
                 0 => out.last_folder = Some(PathBuf::from(v)),
                 1 => out.last_design = Some(v),
-                _ => out.pyfurnace_python = Some(PathBuf::from(v)),
+                2 => out.pyfurnace_python = Some(PathBuf::from(v)),
+                3 => out.cpu_cores = v.trim().parse().ok().filter(|&n: &usize| n > 0),
+                _ => out.plain_twine = v.trim() == "1",
             }
         }
         out

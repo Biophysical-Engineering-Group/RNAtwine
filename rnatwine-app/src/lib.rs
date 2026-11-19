@@ -21,12 +21,17 @@ pub mod build_draw;
 pub mod drawstate;
 pub mod estimate;
 pub mod handles;
+pub mod image_export;
 pub mod import_ui;
+pub mod inspect;
+pub mod knob;
+pub mod lamp;
 pub mod offscreen;
 pub mod prefs;
 pub mod raster;
 pub mod render;
 pub mod theme;
+pub mod twine_art;
 pub mod twine_mesh;
 pub mod twine_ui;
 

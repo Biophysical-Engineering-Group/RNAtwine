@@ -246,6 +246,10 @@ pub struct Cell {
     pub signed_length: Option<i64>,
     /// For a stem or dovetail, the helix between the crossovers either side.
     pub helix: Option<Helix>,
+    /// In a kissing loop that can slide along its helix: the pairs of its own hairpin stem and
+    /// of its partner's ([`Editor::slide`]).
+    #[serde(default)]
+    pub slide: Option<[usize; 2]>,
 }
 
 impl Cell {
@@ -625,6 +629,21 @@ impl Editor {
         }
     }
 
+    /// Slide the kissing loop holding `nt` one pair along its helix: its own stem grows and its
+    /// partner's shrinks (`grow_here`), or the other way, as one edit to undo
+    /// ([`rnatwine_core::io::design_edit::EditableDesign::slide_loop`]).
+    ///
+    /// # Errors
+    /// Not a loop that slides, the bound reached, or the pyFuRNAce engine.
+    pub fn slide(&mut self, nt: usize, grow_here: bool) -> Result<Edited> {
+        match self {
+            Self::Pyfurnace(_) => {
+                bail!("the pyFuRNAce engine does not slide loops; switch Edits by to RNAtwine")
+            }
+            Self::Native(e) => e.slide(nt, grow_here),
+        }
+    }
+
     /// Undo the last edit request; `(nucleotides, edits left to undo)`.
     ///
     /// # Errors
@@ -688,6 +707,38 @@ impl NativeEditor {
             length,
             signed_length: None,
             helix,
+            slide: self.design.loop_stems(nt).ok().map(|s| [s.here.pairs, s.there.pairs]),
+        })
+    }
+
+    fn slide(&mut self, nt: usize, grow_here: bool) -> Result<Edited> {
+        let snapshot = (self.design.clone(), self.log.clone());
+        let s = self.design.slide_loop(nt, grow_here).map_err(|e| anyhow!("{e}"))?;
+        self.design.write(&self.out, &self.name)?;
+        self.undo.push(snapshot);
+        // Two ordinary edits, so a save replays them through pyFuRNAce.
+        self.log.push(serde_json::json!({ "nt": s.added_at, "delta": 1, "bases": s.bases }));
+        self.log.push(serde_json::json!({ "nt": s.removed_at, "delta": -1, "bases": null }));
+        let (here, there) = (s.stems.here.pairs, s.stems.there.pairs);
+        let (here_after, there_after) =
+            if grow_here { (here + 1, there - 1) } else { (here - 1, there + 1) };
+        Ok(Edited {
+            row: None,
+            col: None,
+            motif: "this loop's stem".into(),
+            kind: "pair".into(),
+            applied: 1,
+            stopped: None,
+            nt_after: s.map.get(nt).and_then(|&m| usize::try_from(m).ok()),
+            map: s.map,
+            length_before: here,
+            length_after: Some(here_after),
+            helix: None,
+            n_nt: self.design.n_nt(),
+            undo_depth: self.undo.len(),
+            note: Some(format!(
+                "the partner loop's stem {there} -> {there_after} bp: the loop slid 1 bp"
+            )),
         })
     }
 
@@ -1081,6 +1132,58 @@ pub fn next_save_name(origin: &DesignFiles) -> String {
 pub fn save_dir(origin: &DesignFiles, name: &str) -> PathBuf {
     let folder = origin.dat.parent().unwrap_or_else(|| Path::new("."));
     folder.parent().unwrap_or(folder).join(name)
+}
+
+/// Where a pyFuRNAce `.json` opened on its own is written as a design: a folder named after it
+/// beside it, as an imported structure's is, so the `.json` picked is never rewritten.
+#[must_use]
+pub fn json_design_dir(json: &Path) -> PathBuf {
+    let stem = json.file_stem().map_or_else(|| "design".into(), |s| s.to_string_lossy());
+    json.parent().unwrap_or_else(|| Path::new(".")).join(stem.as_ref())
+}
+
+/// The design a pyFuRNAce `.json` opens as without converting it: its own export beside it
+/// (`<stem>.dat` and `<stem>.txt`), else an earlier conversion in [`json_design_dir`], each
+/// only when no older than the `.json`. `None`: it is to be converted ([`convert_json`]).
+#[must_use]
+pub fn json_export(json: &Path) -> Option<PathBuf> {
+    let stem = json.file_stem()?.to_string_lossy().into_owned();
+    let made = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let written = made(json);
+    [json.parent().unwrap_or_else(|| Path::new(".")).to_path_buf(), json_design_dir(json)]
+        .into_iter()
+        .map(|dir| (dir.join(format!("{stem}.dat")), dir.join(format!("{stem}.txt"))))
+        .find(|(dat, txt)| {
+            dat.is_file()
+                && txt.is_file()
+                && match (made(dat), written) {
+                    (Some(d), Some(j)) => d >= j,
+                    _ => true,
+                }
+        })
+        .map(|(dat, _)| dat)
+}
+
+/// Write the pyFuRNAce design `json` as a design in [`json_design_dir`] (`.dat`, `.top`,
+/// `.txt`, its `.json`, and `_forces.txt` where pyFuRNAce can), through pyFuRNAce under
+/// `python`; returns the `.dat` written. A few seconds, most of it pyFuRNAce's import.
+///
+/// # Errors
+/// When the worker cannot start, or pyFuRNAce cannot load or export the design.
+pub fn convert_json(python: &Path, json: &Path) -> Result<PathBuf> {
+    let dir = json_design_dir(json);
+    let name = json
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .ok_or_else(|| anyhow!("{} has no name to give the design", json.display()))?;
+    let mut w = Worker::start(python)?;
+    w.open(json, &dir, &name)
+        .with_context(|| format!("pyFuRNAce could not open {}", json.display()))?;
+    let dat = dir.join(format!("{name}.dat"));
+    if !dat.is_file() {
+        bail!("pyFuRNAce wrote no {}", dat.display());
+    }
+    Ok(dat)
 }
 
 #[cfg(test)]

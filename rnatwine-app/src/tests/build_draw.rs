@@ -62,6 +62,11 @@ fn tiny_scene() -> Scene {
         strand_frac: (0..n).map(|i| i as f32 / (n - 1) as f32).collect(),
         rmsf_nm: Vec::new(),
         rmsf_undetermined: Vec::new(),
+        rmsf_range: (0.0, 0.0),
+        reference_ang: Vec::new(),
+        reference_cap_ang: 1.0,
+        copy_starts: Vec::new(),
+        copy_joins: Vec::new(),
         displacement_spread: 0.0,
         clashes: vec![rnatwine_core::analysis::report::Clash { i: 1, j: 6, d_nm: 0.21 }],
         report_summary: ReportSummary {
@@ -387,19 +392,24 @@ fn picking_follows_the_structure_as_it_is_drawn() {
 }
 
 #[test]
-fn flexibility_colours_are_neutral_until_computed_and_where_not_determined() {
+fn flexibility_colours_are_neutral_until_computed_and_span_the_structure_s_own_range() {
     use rnatwine_core::solve::modes::Spread;
     let mut s = tiny_scene();
     let neutral = colour::srgb_hex(palette::NEUTRAL);
     assert!(s.colours(ColourMode::Flexibility, 1.0).iter().all(|c| *c == neutral));
     let mut undetermined = vec![false; s.n_nt];
     undetermined[3] = true;
-    let rmsf_nm: Vec<f64> = (0..s.n_nt).map(|i| 0.1 * i as f64).collect();
+    let rmsf_nm: Vec<f64> = (0..s.n_nt).map(|i| 0.3 + 0.1 * i as f64).collect();
     s.set_flexibility(Some(&Spread { rmsf_nm, modes: vec![], undetermined }));
     let cols = s.colours(ColourMode::Flexibility, 1.0);
-    assert_eq!(cols[3], neutral);
-    assert_eq!(cols[2], colour::flexibility(0.2));
+    // The ramp spans the determined nucleotides' own range, here 0.3 to 1.0 nm.
+    let (lo, hi) = s.rmsf_range;
+    assert!((lo - 0.3).abs() < 1e-6 && (hi - 1.0).abs() < 1e-6, "{lo} {hi}");
+    assert_eq!(cols[2], colour::flexibility(0.5, lo, hi));
     assert!(cols[1] != cols[7]);
+    // Too loose to measure: the loosest, at the top of the ramp.
+    assert_eq!(cols[3], colour::flexibility(hi, lo, hi));
+    assert!(cols.iter().all(|c| *c != neutral));
     // A spread of another structure is dropped, not drawn.
     s.set_flexibility(Some(&Spread {
         rmsf_nm: vec![0.5],
@@ -451,46 +461,151 @@ fn a_twine_is_one_unbroken_tube_per_strand_through_its_crossovers() {
 }
 
 #[test]
-fn a_twine_keeps_the_base_pairs_and_marks_the_selection() {
+fn a_twine_keeps_the_base_pairs_and_bands_the_selection() {
     let s = tiny_scene();
-    let opts = ViewOptions { selected: Some(5), ..Default::default() };
+    let gold = colour::srgb_hex(palette::SELECT);
+    // nt 1 is in the middle of the strand 0-1-2: four segments (one nucleotide) of gold collar.
+    let opts = ViewOptions { selected: Some(1), dim_unhighlighted: false, ..Default::default() };
     let data = build_twine(&s, &opts, None);
     // The rung and the KL bond are rods between the twines; backbone and crossover are twine.
     assert_eq!(data.cylinders.len(), 2);
     assert!(data.cylinders.iter().all(|c| c.radius < 0.25 * TWINE_RADIUS_NM));
-    assert_eq!(data.spheres.len(), 1);
-    assert_eq!((data.spheres[0].id, data.spheres[0].centre), (5, s.pos[5]));
+    assert!(data.spheres.is_empty(), "the band is on the twine, not a bead beside it");
+    let band: Vec<_> = data.twines.iter().filter(|t| t.colour_a == gold).collect();
+    assert_eq!(band.len(), TWINE_SEGMENTS, "one nucleotide's worth of segments");
+    assert!(band.iter().all(|t| t.colour_b == gold && t.radius > TWINE_RADIUS_NM));
+    let plain = build_twine(&s, &ViewOptions { selected: None, ..opts.clone() }, None);
+    assert_eq!(plain.twines.len(), data.twines.len(), "the band adds no segments");
+    // nt 0 pairs with 7 by its rung: the pair is a gold rod, thicker than a rung.
+    let paired = build_twine(&s, &ViewOptions { selected: Some(0), ..opts.clone() }, None);
+    let rung = paired.cylinders.iter().find(|c| (c.id_a, c.id_b) == (0, 7)).expect("rung");
+    assert_eq!(rung.colour_a, gold);
+    assert!(rung.radius >= FOCUS_RUNG_NM);
+    // nt 5 is on no strand of two: it is marked as a bead.
+    let lone = build_twine(&s, &ViewOptions { selected: Some(5), ..opts.clone() }, None);
+    assert_eq!(lone.spheres.len(), 1);
+    assert_eq!((lone.spheres[0].id, lone.spheres[0].centre), (5, s.pos[5]));
     let none = build_twine(&s, &ViewOptions { show_rungs: false, show_kl: false, ..opts }, None);
     assert!(none.cylinders.is_empty());
 }
 
 #[test]
-fn the_gain_darkens_every_colour_drawn_and_moves_nothing() {
+fn a_twine_fades_away_from_the_selection_but_not_along_its_neighbours() {
+    let s = tiny_scene();
+    let opts = ViewOptions { selected: Some(1), dim_unhighlighted: true, ..Default::default() };
+    let faded = build_twine(&s, &opts, None);
+    let bright = build_twine(&s, &ViewOptions { dim_unhighlighted: false, ..opts.clone() }, None);
+    // Strand 0-1-2 is eight segments, then strand 3-4, which holds nothing of the selection's
+    // focus: every segment of it fades.
+    let chain_b = |d: &DrawData| d.twines.iter().skip(8).map(|t| t.colour_a).collect::<Vec<_>>();
+    assert!(!chain_b(&faded).is_empty());
+    assert!(chain_b(&faded).iter().zip(chain_b(&bright)).all(|(a, b)| a != &b));
+    // The first strand's ends (nt 0 and 2) are the selection's neighbors and keep color.
+    assert_eq!(faded.twines[0].colour_a, bright.twines[0].colour_a);
+    assert_eq!(faded.twines[7].colour_b, bright.twines[7].colour_b);
+}
+
+#[test]
+fn the_focus_is_the_partner_and_the_neighbours_of_both() {
+    let s = tiny_scene();
+    // 0 pairs with 7 (rung); 0's neighbor is 1, and 7 has none.
+    assert_eq!(focus_of(&s, 0), Focus { selected: 0, partner: Some(7), around: vec![1] });
+    // 2 pairs with 5 across the loop; 2's neighbor is 1.
+    assert_eq!(focus_of(&s, 2), Focus { selected: 2, partner: Some(5), around: vec![1] });
+    // 3 has a crossover to 4 and no partner.
+    let f = focus_of(&s, 3);
+    assert_eq!((f.partner, f.around.as_slice()), (None, &[4u32][..]));
+    assert!(f.keeps(3) && f.keeps(4) && !f.keeps(0));
+}
+
+#[test]
+fn a_selection_marks_its_partner_and_keeps_its_neighbours() {
+    let s = tiny_scene();
+    let opts = ViewOptions {
+        selected: Some(0),
+        dim_unhighlighted: true,
+        colour_mode: ColourMode::Strain,
+        ..Default::default()
+    };
+    let lit = build(&s, &opts);
+    let flat = build(&s, &ViewOptions { dim_unhighlighted: false, selected: None, ..opts.clone() });
+    assert_eq!(lit.spheres[0].colour, colour::srgb_hex(palette::SELECT));
+    assert_eq!(lit.spheres[7].colour, colour::srgb_hex(PARTNER_HEX));
+    assert!((lit.spheres[7].radius - opts.sphere_radius * PARTNER_SCALE).abs() < 1e-6);
+    assert_eq!(lit.spheres[1].colour, flat.spheres[1].colour, "a neighbor keeps its color");
+    assert_ne!(lit.spheres[4].colour, flat.spheres[4].colour, "the rest fades");
+    let pair = lit.cylinders.iter().find(|c| (c.id_a, c.id_b) == (0, 7)).expect("rung");
+    assert_eq!(pair.colour_a, colour::srgb_hex(palette::SELECT));
+    assert!(pair.radius >= FOCUS_RUNG_NM);
+}
+
+#[test]
+fn deepening_darkens_pale_colours_more_than_saturated_ones_and_moves_nothing() {
+    let pale = colour::srgb_hex(palette::NEUTRAL);
+    let deep_blue = colour::srgb_hex(palette::BLUE);
+    assert_eq!(deepened(pale, 0.0), pale, "the dark ground deepens nothing");
+    let k = |c: Rgb| deepened(c, 0.32)[1] / c[1];
+    assert!(k(pale) < 0.8, "pale gray deepened by {}", 1.0 - k(pale));
+    assert!(k(deep_blue) > 0.999, "a saturated ramp end is left alone");
     let s = tiny_scene();
     for twine in [false, true] {
-        let draw = |gain: f32| {
-            let o = ViewOptions { gain, ..Default::default() };
+        let draw = |deepen: f32| {
+            let o = ViewOptions { deepen, colour_mode: ColourMode::Strain, ..Default::default() };
             if twine {
                 build_twine(&s, &o, None)
             } else {
                 build(&s, &o)
             }
         };
-        let (full, half) = (draw(1.0), draw(0.5));
-        assert_eq!(full.spheres.len(), half.spheres.len());
-        for (a, b) in full.spheres.iter().zip(&half.spheres) {
+        let (dark, light) = (draw(0.0), draw(0.32));
+        assert_eq!(dark.spheres.len(), light.spheres.len());
+        for (a, b) in dark.spheres.iter().zip(&light.spheres) {
             assert_eq!((a.centre, a.radius, a.id), (b.centre, b.radius, b.id));
-            assert_eq!(b.colour, a.colour.map(|c| c * 0.5));
+            assert_eq!(b.colour, deepened(a.colour, 0.32));
         }
-        for (a, b) in full.cylinders.iter().zip(&half.cylinders) {
-            assert_eq!((a.a, a.b), (b.a, b.b));
-            assert_eq!(b.colour_a, a.colour_a.map(|c| c * 0.5));
-        }
-        for (a, b) in full.twines.iter().zip(&half.twines) {
+        for (a, b) in dark.twines.iter().zip(&light.twines) {
             assert_eq!((a.a, a.b, a.s_b), (b.a, b.b, b.s_b));
-            assert_eq!(b.colour_b, a.colour_b.map(|c| c * 0.5));
+            assert!(b.colour_b.iter().zip(a.colour_b).all(|(x, y)| *x <= y + 1e-7));
         }
     }
+}
+
+#[test]
+fn picking_what_is_drawn_takes_the_front_sphere_and_a_rod_by_its_nearer_end() {
+    let sphere = |c: [f32; 3], r: f32, id: u32| SphereInstance {
+        centre: c,
+        radius: r,
+        colour: [0.5; 3],
+        id,
+    };
+    let mut d = DrawData::default();
+    d.spheres.push(sphere([0.0, 0.0, 0.0], 0.1, 3));
+    d.spheres.push(sphere([0.0, 0.0, 1.0], 0.1, 9));
+    d.spheres.push(sphere([0.0, 0.0, 2.0], 0.3, u32::MAX));
+    let down = [0.0, 0.0, -1.0];
+    // The marker at z = 2 is in front but has no pick id: the front nucleotide is 9.
+    let h = pick_drawn(&d, [0.0, 0.0, 5.0], down, 0.0, 0.0).expect("hit");
+    assert_eq!((h.id, h.sphere), (9, Some(1)));
+    assert!((h.t - 3.9).abs() < 1e-5);
+    // Off to the side by 0.15 the drawn sphere misses; a pick radius of 0.2 takes it.
+    assert!(pick_drawn(&d, [0.15, 0.0, 5.0], down, 0.0, 0.0).is_none());
+    assert_eq!(pick_drawn(&d, [0.15, 0.0, 5.0], down, 0.2, 0.0).map(|h| h.id), Some(9));
+    // A rod from nt 1 at x = 0 to nt 2 at x = 1, met at x = 0.8: nt 2.
+    let mut r = DrawData::default();
+    r.cylinders.push(CylinderInstance {
+        a: [0.0, 5.0, 0.0],
+        radius: 0.02,
+        b: [1.0, 5.0, 0.0],
+        _pad: 0.0,
+        colour_a: [0.5; 3],
+        id_a: 1,
+        colour_b: [0.5; 3],
+        id_b: 2,
+    });
+    let h = pick_drawn(&r, [0.8, 5.0, 5.0], down, 0.0, 0.05).expect("rod");
+    assert_eq!((h.id, h.sphere), (2, None));
+    assert_eq!(pick_drawn(&r, [0.2, 5.0, 5.0], down, 0.0, 0.05).map(|h| h.id), Some(1));
+    assert!(pick_drawn(&r, [0.5, 5.2, 5.0], down, 0.0, 0.05).is_none());
 }
 
 #[test]
@@ -506,16 +621,26 @@ fn uniform_twine_is_the_colour_of_twine_and_a_mapped_colour_stays_mapped() {
     let cols = s.colours(ColourMode::Strain, s.strain_cap());
     assert_eq!(build_twine(&s, &strain, None).twines[0].colour_a, cols[0]); // Another twine is another colour, and each on offer is its own.
     let sisal = colour::srgb_hex(colour::TWINES[1].1);
-    let other = build_twine(&s, &ViewOptions { twine: sisal, ..plain }, None);
+    let other = build_twine(&s, &ViewOptions { twine: sisal, ..plain.clone() }, None);
     assert!(other.twines.iter().all(|r| r.colour_a == sisal));
     // In an assembly each copy has its own: here nucleotides 0-3 and 4-7.
     let by_copy = vec![(0, jute), (4, sisal)];
-    let two = build_twine(&s, &ViewOptions { twine_by_copy: by_copy, ..plain }, None);
+    let two =
+        build_twine(&s, &ViewOptions { plain_by_copy: by_copy.clone(), ..plain.clone() }, None);
     assert_eq!(two.twines.first().map(|r| r.colour_a), Some(jute));
     assert_eq!(two.twines.last().map(|r| r.colour_b), Some(sisal));
     let all: std::collections::HashSet<u32> = colour::TWINES.iter().map(|t| t.1).collect();
     assert_eq!(all.len(), colour::TWINES.len());
     assert_eq!(colour::TWINES[0].1, palette::TWINE);
+    // The coarse style takes its own plain colour, by copy as well.
+    let sapphire = colour::srgb_hex(palette::STRAND);
+    let gold = colour::srgb_hex(colour::PLAINS[1].1);
+    let one = build(&s, &plain);
+    assert!(one.spheres.iter().any(|x| x.colour == sapphire));
+    assert!(!one.spheres.iter().any(|x| x.colour == gold));
+    let by_copy = vec![(0, sapphire), (4, gold)];
+    let coarse = build(&s, &ViewOptions { plain_by_copy: by_copy, ..plain });
+    assert!(coarse.spheres.iter().any(|x| x.colour == gold));
 }
 
 #[test]
@@ -593,4 +718,21 @@ fn the_twine_model_is_in_angstrom_in_the_frame_the_design_was_read_in() {
         let (a, b) = ends.iter().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p[k]), b.max(p[k])));
         assert!(lo[k] > a - reach - 6.0 && hi[k] < b + reach + 6.0, "axis {k}: {lo:?} {hi:?}");
     }
+}
+
+#[test]
+fn plain_tubes_draw_each_twine_segment_as_its_capsule() {
+    let mut s = tiny_scene();
+    s.bonds.push(Bond { i: 2, j: 3, kind: BondKind::Backbone, kl: None });
+    let twine = build_twine(&s, &ViewOptions::default(), None);
+    let opts = ViewOptions { plain_twine: true, ..Default::default() };
+    let tubes = build_twine(&s, &opts, None);
+    assert!(tubes.twines.is_empty(), "no laid twine is left");
+    assert_eq!(tubes.cylinders.len(), twine.cylinders.len() + twine.twines.len());
+    assert_eq!(tubes.spheres.len(), twine.spheres.len() + 2 * twine.twines.len());
+    // The same path, radius and colors: the first tube (the rods come after) is the first segment.
+    let first = &tubes.cylinders[0];
+    let seg = &twine.twines[0];
+    assert_eq!((first.a, first.b, first.radius), (seg.a, seg.b, seg.radius));
+    assert_eq!((first.colour_a, first.colour_b), (seg.colour_a, seg.colour_b));
 }

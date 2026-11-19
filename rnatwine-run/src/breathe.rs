@@ -6,7 +6,7 @@
 //!
 //! Long-form notes: docs/app.md
 
-use rnatwine_core::solve::modes::{Mode, KT_PN_NM};
+use rnatwine_core::solve::modes::{Mode, KT_PN_NM, SPREAD_MODES};
 
 /// The temperature [`KT_PN_NM`] is for, K.
 pub const KELVIN: f64 = 310.0;
@@ -30,6 +30,62 @@ impl Default for Breath {
     fn default() -> Self {
         Self { mixed: MIXED_MAX, kelvin: KELVIN, gain: 0.25 }
     }
+}
+
+/// The least share of the nucleotides a mode must move ([`moved`]) to be drawn. One that moves
+/// fewer is a loose end or a loop tip swinging on its own; an assembly's loose ends are softer
+/// than any motion of the whole, so without this the softest modes drawn are all theirs and
+/// the structure looks frozen.
+pub const COLLECTIVE_SHARE: f64 = 0.10;
+
+/// Soft modes each copy's loose ends bring ([`search_size`]): a lone 6HB-C tile has one, its
+/// dimer thirteen.
+pub const LOCAL_PER_COPY: usize = 12;
+
+/// The most modes searched for the ones drawn. A design with many loose loops can fill the
+/// lowest fifty with loop modes and modes that are not stable.
+pub const SEARCH_MAX: usize = 320;
+
+/// How many of the lowest modes to search first for the ones drawn, for a structure of
+/// `copies` copies: the thermal spread's [`SPREAD_MODES`] and [`LOCAL_PER_COPY`] more for each
+/// copy, so that the loose ends' modes leave room for the motions of the whole. While fewer
+/// than [`MIXED_MAX`] of them are drawn, the search is widened ([`widened`]).
+#[must_use]
+pub fn search_size(copies: usize) -> usize {
+    (SPREAD_MODES + LOCAL_PER_COPY * copies.max(1)).min(SEARCH_MAX)
+}
+
+/// The next, wider search after one of `k` modes found too few to draw: twice as many, up to
+/// [`SEARCH_MAX`]; `None` once `k` has reached it.
+#[must_use]
+pub fn widened(k: usize) -> Option<usize> {
+    (k < SEARCH_MAX).then(|| (2 * k.max(1)).min(SEARCH_MAX))
+}
+
+/// How many nucleotides mode `m` moves: its participation ratio, `(sum w)^2 / sum w^2` over
+/// each nucleotide's share `w` of the squared mode. One nucleotide alone gives 1, all of `n`
+/// alike give `n`.
+#[must_use]
+pub fn moved(m: &Mode) -> f64 {
+    let (s, s2) = m.vector.chunks(3).fold((0.0, 0.0), |(a, b), c| {
+        let w: f64 = c.iter().map(|x| x * x).sum();
+        (a + w, b + w * w)
+    });
+    if s2 > 0.0 {
+        s * s / s2
+    } else {
+        0.0
+    }
+}
+
+/// Of `modes` (softest first), the ones that move at least [`COLLECTIVE_SHARE`] of the
+/// nucleotides, softest first.
+#[must_use]
+pub fn collective(modes: Vec<Mode>) -> Vec<Mode> {
+    modes
+        .into_iter()
+        .filter(|m| moved(m) >= COLLECTIVE_SHARE * (m.vector.len() / 3) as f64)
+        .collect()
 }
 
 /// The most a backbone step is drawn changed by one mode, nm: about half a step, which is

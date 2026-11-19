@@ -157,6 +157,48 @@ pub fn step(f: &Frame, inverse: bool) -> Motion {
     }
 }
 
+/// The fewest pairs a kissing loop's hairpin stem keeps when the loop slides along its helix
+/// ([`EditableDesign::slide_loop`]): the loop slides no closer to the crossover than this, and
+/// never across it.
+pub const SLIDE_MIN_STEM_PAIRS: usize = 2;
+
+/// One hairpin stem of a kissing loop: the 5' nucleotide of the pair a slide adds a pair
+/// outside of, or removes (the pair next to the loop's closing pair, so the loop keeps its
+/// closing pair), and the pairs in the stem, out to the crossover or the end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoopStem {
+    pub at: usize,
+    pub pairs: usize,
+}
+
+/// The two hairpin stems of a kissing loop: the one closing the loop clicked, and the one
+/// closing the loop it kisses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoopStems {
+    pub here: LoopStem,
+    pub there: LoopStem,
+}
+
+/// What a slide did: a pair added to one stem, then one taken from the other, each an
+/// ordinary length edit at the nucleotide given (the second in the numbering after the
+/// first), so the two replay through pyFuRNAce as they were made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Slid {
+    /// The stems before the slide.
+    pub stems: LoopStems,
+    /// Whether the stem of the loop clicked grew.
+    pub grew_here: bool,
+    /// The pair added: at this nucleotide, these bases (the pair taken from the other stem).
+    pub added_at: usize,
+    pub bases: String,
+    pub added: Outcome,
+    /// The pair removed, at this nucleotide.
+    pub removed_at: usize,
+    pub removed: Outcome,
+    /// Each nucleotide's index after the slide, by its index before (-1: removed).
+    pub map: Vec<i64>,
+}
+
 /// A refused edit, with its reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refused(pub String);
@@ -545,6 +587,111 @@ impl EditableDesign {
             out.push(i);
         }
         out
+    }
+
+    /// The hairpin loop holding `nt`: its closing pair `(5', 3')`, when `nt` is unpaired inside
+    /// a loop with no stem pair in it.
+    fn hairpin_of(p: &[Option<usize>], nt: usize) -> Option<(usize, usize)> {
+        if nt >= p.len() || p[nt].is_some() {
+            return None;
+        }
+        let i = (0..nt).rev().find(|&k| p[k].is_some())?;
+        let j = p[i]?;
+        (j > nt && (i + 1..j).all(|k| p[k].is_none())).then_some((i, j))
+    }
+
+    /// The stem closing the hairpin whose closing pair's 5' nucleotide is `i`, for a slide.
+    fn loop_stem(&self, p: &[Option<usize>], i: usize) -> std::result::Result<LoopStem, Refused> {
+        // Lower indices, outermost first: the closing pair is the last.
+        let run = self.helix_run(p, i);
+        let free =
+            |k: usize| self.fixed[k].is_none() && p[k].is_some_and(|q| self.fixed[q].is_none());
+        let at = run
+            .iter()
+            .rev()
+            .skip(usize::from(run.len() > 1))
+            .copied()
+            .find(|&k| free(k))
+            .ok_or_else(|| Refused("no pair of the loop's stem can change length".into()))?;
+        Ok(LoopStem { at, pairs: run.len() })
+    }
+
+    /// The two hairpin stems of the kissing loop holding `nt` (any nucleotide of its loop).
+    ///
+    /// # Errors
+    /// `nt` not in a hairpin loop that kisses another within the design (a loop that joins
+    /// copies has its partner in another copy), or a stem with no pair that can change.
+    pub fn loop_stems(&self, nt: usize) -> std::result::Result<LoopStems, Refused> {
+        let p = partners(&self.structure);
+        let pk = pseudoknot_partners(&self.structure);
+        let not = || {
+            Refused(format!(
+                "nucleotide {nt} is not in a kissing loop whose partner is in this design"
+            ))
+        };
+        let (i, j) = Self::hairpin_of(&p, nt).ok_or_else(not)?;
+        let kiss = (i + 1..j).find_map(|k| pk[k]).ok_or_else(not)?;
+        let (i2, _) = Self::hairpin_of(&p, kiss).ok_or_else(not)?;
+        if i2 == i {
+            return Err(Refused("the loop pairs with itself".into()));
+        }
+        Ok(LoopStems { here: self.loop_stem(&p, i)?, there: self.loop_stem(&p, i2)? })
+    }
+
+    /// Slide the kissing loop holding `nt` one pair along its helix: a pair added to one
+    /// hairpin stem and the pair next to the other's closing pair taken away, its bases moved
+    /// with it, so the helix between the crossovers keeps its length and its sequence. With
+    /// `grow_here` the stem of the loop clicked grows. The stem that shrinks keeps at least
+    /// [`SLIDE_MIN_STEM_PAIRS`]: the loop never crosses a crossover. Either both edits stand
+    /// or neither.
+    ///
+    /// # Errors
+    /// Not a kissing loop ([`Self::loop_stems`]), the bound reached, or an edit refused.
+    pub fn slide_loop(&mut self, nt: usize, grow_here: bool) -> std::result::Result<Slid, Refused> {
+        let stems = self.loop_stems(nt)?;
+        let (grow, shrink) =
+            if grow_here { (stems.here, stems.there) } else { (stems.there, stems.here) };
+        if shrink.pairs <= SLIDE_MIN_STEM_PAIRS {
+            return Err(Refused(format!(
+                "the stem on that side has {} pair(s): the loop stays at least \
+                 {SLIDE_MIN_STEM_PAIRS} pairs from the crossover",
+                shrink.pairs
+            )));
+        }
+        let q = partners(&self.structure)[shrink.at]
+            .ok_or_else(|| Refused("the pair to move is not a pair".into()))?;
+        let bases = format!("{}{}", self.bases[shrink.at], self.bases[q]);
+        let before = self.clone();
+        let added = self.edit(grow.at, 1, Some(&bases))?;
+        let removed_at = added.map.get(shrink.at).and_then(|&m| usize::try_from(m).ok());
+        let removed = match removed_at.map(|at| self.edit(at, -1, None)) {
+            Some(Ok(o)) => o,
+            Some(Err(e)) => {
+                *self = before;
+                return Err(e);
+            }
+            None => {
+                *self = before;
+                return Err(Refused("the pair to move was lost in the first edit".into()));
+            }
+        };
+        let map = added
+            .map
+            .iter()
+            .map(|&m| {
+                usize::try_from(m).ok().and_then(|m| removed.map.get(m).copied()).unwrap_or(-1)
+            })
+            .collect();
+        Ok(Slid {
+            stems,
+            grew_here: grow_here,
+            added_at: grow.at,
+            bases,
+            added,
+            removed_at: removed_at.unwrap_or_default(),
+            removed,
+            map,
+        })
     }
 
     /// The unpaired nucleotides on `nt`'s strand next to it, `nt` included.
@@ -1512,6 +1659,26 @@ pub fn partners(structure: &[char]) -> Vec<Option<usize>> {
                 }
             }
             _ => {}
+        }
+    }
+    p
+}
+
+/// Each nucleotide's pseudoknot partner (`[]`, `{}`, `<>`): a kissing loop's pairs.
+#[must_use]
+pub fn pseudoknot_partners(structure: &[char]) -> Vec<Option<usize>> {
+    let mut p = vec![None; structure.len()];
+    for (open, close) in [('[', ']'), ('{', '}'), ('<', '>')] {
+        let mut stack = Vec::new();
+        for (i, &c) in structure.iter().enumerate() {
+            if c == open {
+                stack.push(i);
+            } else if c == close {
+                if let Some(j) = stack.pop() {
+                    p[i] = Some(j);
+                    p[j] = Some(i);
+                }
+            }
         }
     }
     p

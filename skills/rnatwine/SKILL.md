@@ -37,7 +37,9 @@ CLI no longer has, so keep it in step with any change to them. The model itself 
   or a long run, tell the user how many runs, roughly how long, and how many at once.
 - **Size parallel runs to the machine.** Check load with `uptime`, and the core count, first. Large
   relaxes use extra threads themselves, and a dimer's conformer search solves several states
-  side by side, so count those as several jobs.
+  side by side, so count those as several jobs. `--threads N` (or `RNATWINE_THREADS`) sets the
+  threads one run draws on, half the cores by default; above half, conformer searches and
+  bent-copy starts run more at once. Results do not depend on it.
 - **Show structures.** Users judge models by eye. Write a PDB (or mmCIF for large assemblies,
   chosen by the file extension) and hand over the file, rather than only a table of numbers.
 
@@ -129,6 +131,22 @@ undecided loops. They build them with the old 10 nm rule's role and say so.
 
 A clasp's isomer is the user's choice per loop, and the relax leaves it as chosen. To compare
 isomers, relax each and compare fits and clashes, not energies alone.
+
+Several clasps sealing one seam (a triangle's corner loops, drawn far open side by side) can
+wind around each other when they all close at once. `kl_close_order=driver_first` closes them
+one stage at a time: the first alone, the others given the role open, each next stage adding
+one, then the usual solves with every loop. It changes the schedule only, so the final energy
+compares with a `together` run's:
+
+```bash
+rnatwine relax tri.dat --config triangle_closed.toml \
+  --set kl_close_order=driver_first --set kl_close_keys=1,2,3   # 1 first, then 2, then 3
+```
+
+The `kl close order` lines give the order and, per stage, the energy (of that stage's model,
+never comparable to the final one) and the added loop's gap and register. Without
+`kl_close_keys` the clasp whose halves are nearest goes first. A driver not seated after its
+stage sets the stages aside, the clasps closing together from the start, and the report says so.
 
 ### Assemblies: dimers, rings, tubes and sheets
 
@@ -279,7 +297,40 @@ in pyFuRNAce. It needs pyFuRNAce installed, found at run time (`--python` or
 
 ### Compare a model with an experimental structure
 
-Import the model and the experiment as the same design, then ask three questions:
+For a quick measure, `compare` takes any structure or map as it is, no import needed:
+
+```bash
+rnatwine compare designs/tile/tile.dat --coords out/tile.rtrun --reference 7ptq.cif --csv dev.csv
+rnatwine compare designs/tile/tile.dat --coords out/tile.rtrun --reference emd_13592.map --enclose 2.0
+```
+
+A chain whose sequence matches a strand (80% of aligned nucleotides identical, covering a
+quarter of the shorter) is compared nucleotide for nucleotide: C1' RMSD after Kabsch
+superposition. Otherwise, and for a map (MRC/CCP4, modes 0/1/2/6/12), the model's C1' sites are
+fitted rigidly by ICP from four principal-axis starts into the reference's C1' sites or the
+map's largest connected piece above a contour enclosing `--enclose` times the model's volume
+(0.30 nm^3 a nucleotide); a map's mirror image is tried and kept when clearly better. `--csv`
+writes each nucleotide's distance in A. The app's Inspect > Compare does the same.
+
+`--reference` also takes another run file, to compare two runs:
+
+```bash
+rnatwine compare designs/tile/tile.dat --coords out/tile_b.rtrun --reference out/tile_a.rtrun --csv dev.csv
+```
+
+A run of the same design (as many nucleotides, the same sequence) is matched nucleotide i to
+nucleotide i: the RMSD of the nucleotide sites after superposition, and the largest deviation.
+An assembly's identical copies can be numbered differently in two runs of one structure, so
+every labelling of the copies is tried (up to 4 copies; above, the cyclic shifts and their
+reverses) and the lowest RMSD kept; a line `copies matched 1->2, 2->1 (model -> run)` says when
+the numbering was not the best, with the RMSD as numbered. A run of another design goes through
+the sequence match above, its strands as chains, else the shape fit. The reference run's
+sequence comes from the design files its header names, else files of those names beside it,
+else (when it names the design given) that design's; the `reference` line says which. The app's
+Compare offers this session's runs and run files the same way.
+
+For the energetics of an experimental arrangement, import the model and the experiment as the
+same design, then ask three questions:
 
 ```bash
 # 1. the experimental coordinates in the design's order (both imported; chains per copy)

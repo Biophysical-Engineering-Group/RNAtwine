@@ -76,13 +76,20 @@ fn the_bars_tip_is_at_the_fraction_and_shows_from_the_start() {
 }
 
 #[test]
-fn the_bars_picture_repeats_each_pitch_and_moves_toward_the_tip_as_it_turns() {
-    let pitch = 52.0;
-    // One pitch back from the tip is the same place in the picture, one turn on.
-    assert!((bar_u(-pitch, pitch, 0.3) - (bar_u(0.0, pitch, 0.3) - 1.0)).abs() < 1e-6);
-    // A quarter turn later, the picture that was at x is a quarter pitch nearer the tip.
-    let (x, turn) = (-80.0, 0.1);
-    assert!((bar_u(x, pitch, turn) - bar_u(x + 0.25 * pitch, pitch, turn + 0.25)).abs() < 1e-6);
+fn the_bar_steps_through_its_frames_once_a_turn() {
+    use crate::twine_art::BAR_FRAMES;
+    assert_eq!(bar_frame_at(0.0), 0);
+    assert_eq!(bar_frame_at(0.999_999), BAR_FRAMES - 1);
+    assert_eq!(bar_frame_at(1.0), 0);
+    assert_eq!(bar_frame_at(0.5), BAR_FRAMES / 2);
+    assert_eq!(bar_frame_at(-0.25), bar_frame_at(0.75));
+}
+
+#[test]
+fn the_bars_frames_are_strips_one_under_another() {
+    use crate::twine_art::{BAR_FRAMES, BAR_H_PX, BAR_W};
+    let bar = decode(BAR_PNG);
+    assert_eq!(bar.size, [BAR_W, BAR_H_PX * BAR_FRAMES]);
 }
 
 #[test]

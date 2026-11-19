@@ -550,7 +550,7 @@ fn a_capped_solve_is_the_uncapped_one_bit_for_bit() {
         cores < 6 || crate::solve::pool::workers_for(n, 3, cores, None) == 2,
         "uncapped, the fixture's three terms take two workers"
     );
-    assert_eq!(crate::solve::pool::workers_for(n, 3, cores, Some(2)), usize::from(cores >= 4));
+    assert_eq!(crate::solve::pool::workers_for(n, 3, cores, Some(2)), usize::from(cores >= 2));
     let q0 = probe(&dm);
     let run = |cap: usize| {
         let mut m = dm.clone();

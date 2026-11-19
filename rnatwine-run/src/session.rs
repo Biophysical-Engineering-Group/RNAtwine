@@ -20,6 +20,7 @@ use rnatwine_core::model::RelaxationCase;
 use rnatwine_core::pipeline::{self, AssemblyState, FoldOutcome};
 use rnatwine_core::solve::lbfgs::{Control, Observer, Progress as LbfgsProgress};
 
+use crate::progress::part;
 use crate::runfile::{RampRow, RunFile, Summary};
 
 /// The file triple (plus optional `.top`) that defines a design.
@@ -191,6 +192,21 @@ pub struct Solved {
     /// A supplied start already at a minimum of the run's final model: the stages skipped, the
     /// start's gradient and the threshold. `None` for a run that took its schedule.
     pub start_at_minimum: Option<crate::runfile::StartAtMinimum>,
+    /// The clasps' closing order under `kl_close_order = "driver_first"`: the order and each
+    /// stage before the usual solves. `None` under `together`.
+    pub kl_close: Option<crate::kl_close::KlClose>,
+}
+
+/// What an export of a run reads. A finished solve lends its own ([`Solved::parts`]); an earlier
+/// run lends its record over a case rebuilt for it, the case a score of it builds ([`score`]).
+#[derive(Clone, Copy)]
+pub struct RunParts<'a> {
+    pub files: &'a DesignFiles,
+    pub case: &'a RelaxationCase,
+    /// The relaxed coordinates, nm.
+    pub pos: &'a Positions,
+    pub flags: &'a Flags,
+    pub report: &'a RelaxationReport,
 }
 
 /// Final energies of a ring's starts within this of the lowest are tied, pN·nm: a tenth of the
@@ -373,6 +389,18 @@ impl Solved {
         ))
     }
 
+    /// What an export of this solve reads.
+    #[must_use]
+    pub fn parts(&self) -> RunParts<'_> {
+        RunParts {
+            files: &self.files,
+            case: &self.case,
+            pos: &self.pos,
+            flags: &self.flags,
+            report: &self.report,
+        }
+    }
+
     /// A run file for this solve.
     #[must_use]
     pub fn to_runfile(&self, reference: Option<(PathBuf, PathBuf)>) -> RunFile {
@@ -514,6 +542,23 @@ pub struct Live {
     /// The assembled model at the geometry its fold starts from, drawn as the reference
     /// ([`crate::scene::Scene::pos_built`]) its live iterates are superposed on. Taken once.
     pub start: Option<Box<crate::scene::Scene>>,
+    /// Where the run is, for its progress bar ([`crate::progress`]).
+    pub gauge: crate::progress::RunGauge,
+    /// The name of a solve nested in the run's (the one-copy reference solve), shown before
+    /// its stage; empty otherwise.
+    pub prefix: String,
+}
+
+impl Live {
+    /// The stage line: the fold's stage, after a nested solve's name.
+    #[must_use]
+    pub fn stage_line(&self) -> String {
+        match (self.prefix.is_empty(), self.phase.is_empty()) {
+            (true, _) => self.phase.clone(),
+            (false, true) => self.prefix.clone(),
+            (false, false) => format!("{} \u{b7} {}", self.prefix, self.phase),
+        }
+    }
 }
 
 /// The observer the worker installs: polls the cancel flag, publishes progress
@@ -566,6 +611,7 @@ impl Observer for WorkerObserver {
     fn on_phase(&mut self, phase: &str) {
         if let Ok(mut l) = self.live.lock() {
             l.phase = phase.to_string();
+            l.gauge.stage = phase.to_string();
         }
     }
 
@@ -772,12 +818,36 @@ impl SolveHandle {
     pub fn phase(&self) -> String {
         self.live
             .lock()
-            .map(|l| match &l.search {
-                Some(s) if l.phase.is_empty() => s.short(),
-                Some(s) => format!("{}, {}", s.short(), l.phase),
-                None => l.phase.clone(),
+            .map(|l| {
+                let stage = l.stage_line();
+                let line = match l.search.as_ref().filter(|s| !s.running.is_empty()) {
+                    Some(s) if stage.is_empty() => s.short(),
+                    Some(s) => format!("{}, {stage}", s.short()),
+                    None => stage,
+                };
+                match (&l.gauge.try_label, line.is_empty()) {
+                    (t, _) if t.is_empty() => line,
+                    (t, true) => t.clone(),
+                    (t, false) => format!("{t} \u{b7} {line}"),
+                }
             })
             .unwrap_or_default()
+    }
+
+    /// How far the whole run has come, 0 to 1, its running stage `within` (0 to 1) done:
+    /// every part, fold and stage counted ([`crate::progress`]). It jumps where a stage or a
+    /// part does not run and can fall back where a part reruns, so a display keeps the largest
+    /// it has shown.
+    #[must_use]
+    pub fn progress(&self, within: f32) -> f32 {
+        self.live.lock().map(|l| l.gauge.fraction(within)).unwrap_or(0.0)
+    }
+
+    /// The run's gauge as it stands: its parts, the batch or fold running, and the stage
+    /// ([`crate::progress::RunGauge`]), for a display or a check that reads more than the bar.
+    #[must_use]
+    pub fn gauge(&self) -> crate::progress::RunGauge {
+        self.live.lock().map(|l| l.gauge.clone()).unwrap_or_default()
     }
 
     /// The conformer search's progress, when the relax is one.
@@ -2206,8 +2276,18 @@ pub fn relax_open(
     open: &[String],
 ) -> Result<Solved> {
     let spec = assembly.map_or(BuildSpec::Design, BuildSpec::Assembled);
-    solve_one(files, flags, reference, &spec, Some(start), PhaseGate::Off, None, open)?
-        .context("a re-relax without wiring cannot be cancelled")
+    solve_one(
+        files,
+        flags,
+        reference,
+        &spec,
+        Some(start),
+        PhaseGate::Off,
+        Baseline::Skip,
+        None,
+        open,
+    )?
+    .context("a re-relax without wiring cannot be cancelled")
 }
 
 /// [`solve_blocking`] with an `[assembly]` block applied first (`None`: unchanged).
@@ -2223,6 +2303,12 @@ pub fn solve_blocking_assembled(
     wiring: Option<Wiring<'_>>,
 ) -> Result<Option<Solved>> {
     let spec = assembly.map_or(BuildSpec::Design, BuildSpec::Assembled);
+    if let Some((_, _, _, _, live)) = wiring {
+        if let Ok(mut l) = live.lock() {
+            let bent = bent_path(flags, &spec, start_from).is_ok();
+            l.gauge.declare(run_parts(flags, &spec, bent, true));
+        }
+    }
     let Some(mut s) = solve_blocking_spec(files, flags, reference, &spec, start_from, wiring)?
     else {
         return Ok(None);
@@ -2244,13 +2330,20 @@ pub fn solve_blocking_assembled(
     // The per-copy strain's second reference, from the structure the run reports: each copy
     // cut from it and relaxed again with its joins released (one, when the copies are alike).
     if let (Some(spec), true) = (assembly, s.copy_baseline.is_some()) {
-        let cancel = wiring.map(|(_, c, _, _, live)| {
-            if let Ok(mut l) = live.lock() {
-                l.phase = "cut-copy reference solve".into();
+        let cancel = wiring.map(|w| w.1);
+        let cut = match wiring {
+            Some(w) => {
+                if let Ok(mut l) = w.4.lock() {
+                    l.phase = CUT_COPY_SOLVE.into();
+                    l.gauge.enter(crate::progress::part::CUT_COPY);
+                }
+                cut_copies_by(spec, &s, |b, start| {
+                    solve_shown(files, flags, reference, b, Some(start), w, OneCopy::CutCopy)
+                })
             }
-            c
-        });
-        match cut_copy_references(files, flags, reference, spec, &s, cancel) {
+            None => cut_copy_references(files, flags, reference, spec, &s, None),
+        };
+        match cut {
             Ok(cut) => {
                 if let Some(b) = s.copy_baseline.as_mut() {
                     b.cut = cut;
@@ -2314,18 +2407,34 @@ pub fn copy_baseline_cancellable(
     spec: &AssemblySpec,
     cancel: Option<&Arc<AtomicBool>>,
 ) -> Result<Option<CopyBaseline>> {
+    copy_baseline_by(spec, |b| solve_aside(files, flags, reference, b, None, cancel))
+}
+
+/// [`copy_baseline`] on the run's wiring: shown as the run's [`REFERENCE_SOLVE`], its stages
+/// and the progress bar with it, its iterates drawn on the copy on screen, and stopped by the
+/// run's Cancel.
+fn copy_baseline_shown(
+    files: &DesignFiles,
+    flags: &Flags,
+    reference: Option<&(PathBuf, PathBuf)>,
+    spec: &AssemblySpec,
+    wiring: Wiring<'_>,
+) -> Result<Option<CopyBaseline>> {
+    copy_baseline_by(spec, |b| {
+        solve_shown(files, flags, reference, b, None, wiring, OneCopy::Reference)
+    })
+}
+
+/// [`copy_baseline`], its one solve by `solve`.
+fn copy_baseline_by(
+    spec: &AssemblySpec,
+    solve: impl FnOnce(&BuildSpec<'_>) -> Result<Solved>,
+) -> Result<Option<CopyBaseline>> {
     if spec.copies < 2 {
         return Ok(None);
     }
     let keys = joined_site_keys(spec);
-    let solved = solve_aside(
-        files,
-        flags,
-        reference,
-        &BuildSpec::Unrestrained(&keys, &spec.pivots),
-        None,
-        cancel,
-    )?;
+    let solved = solve(&BuildSpec::Unrestrained(&keys, &spec.pivots))?;
     Ok(Some(CopyBaseline {
         pos: solved.pos.clone(),
         energy: solved.energy,
@@ -2368,6 +2477,17 @@ pub fn cut_copy_references(
     solved: &Solved,
     cancel: Option<&Arc<AtomicBool>>,
 ) -> Result<Vec<CutCopy>> {
+    cut_copies_by(spec, solved, |b, start| {
+        solve_aside(files, flags, reference, b, Some(start), cancel)
+    })
+}
+
+/// [`cut_copy_references`], each copy's solve by `solve` from the copy cut.
+fn cut_copies_by(
+    spec: &AssemblySpec,
+    solved: &Solved,
+    mut solve: impl FnMut(&BuildSpec<'_>, &Positions) -> Result<Solved>,
+) -> Result<Vec<CutCopy>> {
     let Some(plan) = solved.case.assembly.as_ref() else { return Ok(Vec::new()) };
     // Copies of different designs have no one reference copy (the report says so at the build).
     let Some(l) = plan.layout.uniform_len() else { return Ok(Vec::new()) };
@@ -2383,14 +2503,7 @@ pub fn cut_copy_references(
         let start = Positions::from_rows(
             &(c * l..(c + 1) * l).map(|i| solved.pos.row(i)).collect::<Vec<_>>(),
         );
-        let one = solve_aside(
-            files,
-            flags,
-            reference,
-            &BuildSpec::Unrestrained(&keys, &solved.pivots),
-            Some(&start),
-            cancel,
-        )?;
+        let one = solve(&BuildSpec::Unrestrained(&keys, &solved.pivots), &start)?;
         out.push(CutCopy {
             copy: c,
             stands_for: if alike { n } else { 1 },
@@ -2434,6 +2547,80 @@ fn solve_aside(
         Some((&tx, c, &preview, &snapshots, &live)),
     )?
     .context("the one-copy reference solve was canceled")
+}
+
+/// The one-copy reference solve before an assembly's relax, by its name in the view.
+pub const REFERENCE_SOLVE: &str = "one-copy reference solve";
+/// The cut-copy reference solve after an assembly's relax, by its name in the view.
+pub const CUT_COPY_SOLVE: &str = "cut-copy reference solve";
+
+/// A one-copy solve inside an assembly's run, shown as the run's while it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OneCopy {
+    /// Before the relax: its iterates are the run's, drawn on the copy on screen (the
+    /// assembly's own start replaces it when its fold begins).
+    Reference,
+    /// After the relax: named, its iterates not drawn over the assembly on screen.
+    CutCopy,
+}
+
+impl OneCopy {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Reference => REFERENCE_SOLVE,
+            Self::CutCopy => CUT_COPY_SOLVE,
+        }
+    }
+}
+
+/// [`solve_aside`] on the run's wiring: its progress and stages the run's, shown under its
+/// name ([`nested_in`]); its iterates drawn as [`OneCopy`] says (a view draws an iterate only
+/// on a scene of its size).
+fn solve_shown(
+    files: &DesignFiles,
+    flags: &Flags,
+    reference: Option<&(PathBuf, PathBuf)>,
+    build: &BuildSpec<'_>,
+    start: Option<&Positions>,
+    wiring: Wiring<'_>,
+    which: OneCopy,
+) -> Result<Solved> {
+    let (tx, cancel, run_preview, run_snapshots, live) = wiring;
+    let (preview, snapshots) = (Arc::new(Mutex::new(None)), Arc::new(AtomicUsize::new(0)));
+    let w = match which {
+        OneCopy::Reference => (tx, cancel, run_preview, run_snapshots, live),
+        OneCopy::CutCopy => (tx, cancel, &preview, &snapshots, live),
+    };
+    let label = which.label();
+    nested_in(live, label, || solve_blocking_spec(files, flags, reference, build, start, Some(w)))?
+        .with_context(|| format!("the {label} was canceled"))
+}
+
+/// Run `solve`, a solve nested in the run's, on the run's live state: shown under `label`,
+/// its folds and stages on the gauge (which neither declares nor moves between parts while
+/// nested), and the checkpoint gate out of its reach. The live state is as it was
+/// afterwards.
+fn nested_in<T>(live: &Arc<Mutex<Live>>, label: &str, solve: impl FnOnce() -> T) -> T {
+    let saved = live.lock().ok().map(|mut l| {
+        let saved = (l.gauge.clone(), l.prefix.clone(), l.phase.clone(), l.gate.take());
+        l.prefix = label.to_string();
+        l.phase.clear();
+        l.gauge.nested += 1;
+        l.gauge.batch = None;
+        l.gauge.tries = (0, 1);
+        l.gauge.try_label.clear();
+        l.gauge.fold = (0, 1);
+        l.gauge.stage.clear();
+        saved
+    });
+    let out = solve();
+    if let (Some((gauge, prefix, phase, gate)), Ok(mut l)) = (saved, live.lock()) {
+        l.gauge = gauge;
+        l.prefix = prefix;
+        l.phase = phase;
+        l.gate = gate;
+    }
+    out
 }
 
 /// A lattice's staged template (`template = "staged"`, the lattice style's exception to the
@@ -2652,27 +2839,12 @@ pub const CONFORMERS_ONE_AT_A_TIME_NT: usize = 4000;
 pub const JUNCTION_STATE_CUT: f64 = 3.0;
 
 /// How many conformers of `n` to solve at once, and why: one at a time for an assembled model
-/// of `nt` nucleotides at or above
-/// [`CONFORMERS_ONE_AT_A_TIME_NT`], and up to half of `cores` below it; never more than the
-/// thread cap `cap` ([`rnatwine_core::solve::pool::thread_cap`]). With more than one at once,
+/// of `nt` nucleotides at or above [`CONFORMERS_ONE_AT_A_TIME_NT`], and below it as many as
+/// the thread budget allows ([`rnatwine_core::solve::pool::thread_budget`]: half of `cores`,
+/// or the thread cap `cap` when one is set, above or below that). With more than one at once,
 /// each conformer's solve is serial ([`rnatwine_core::solve::pool::set_serial_on_this_thread`]).
 #[must_use]
 pub fn conformer_workers(n: usize, nt: usize, cores: usize, cap: Option<usize>) -> (usize, String) {
-    let (w, why) = conformer_workers_uncapped(n, nt, cores);
-    match cap {
-        Some(c) if c.max(1) < w => (
-            c.max(1),
-            format!(
-                "{} at once: the thread cap ({} or --threads)",
-                c.max(1),
-                rnatwine_core::solve::pool::THREADS_ENV
-            ),
-        ),
-        _ => (w, why),
-    }
-}
-
-fn conformer_workers_uncapped(n: usize, nt: usize, cores: usize) -> (usize, String) {
     let n = n.max(1);
     if nt >= CONFORMERS_ONE_AT_A_TIME_NT {
         return (
@@ -2680,8 +2852,17 @@ fn conformer_workers_uncapped(n: usize, nt: usize, cores: usize) -> (usize, Stri
             format!("one at a time: each solve of {nt} nt already runs on several threads"),
         );
     }
-    let w = (cores / 2).max(1).min(n);
-    (w, format!("{w} at once: {nt}-nt solves take one core each, at most half of {cores} cores"))
+    let w = rnatwine_core::solve::pool::thread_budget(cores, cap).min(n);
+    let why = match cap {
+        Some(c) => format!(
+            "{w} at once: the thread budget of {c} ({}, --threads or the app's CPU setting)",
+            rnatwine_core::solve::pool::THREADS_ENV
+        ),
+        None => {
+            format!("{w} at once: {nt}-nt solves take one core each, at most half of {cores} cores")
+        }
+    };
+    (w, why)
 }
 
 /// Solve an assembly once per junction state (a conformer) and keep the lowest energy among
@@ -2818,6 +2999,9 @@ pub fn solve_junction_states(
         // lowest-numbered one solving.
         let mut seen = vec![0usize; n];
         let mut focus = usize::MAX;
+        let mut grads: Vec<Option<f64>> = vec![None; n];
+        let mut follows = vec![crate::progress::StageFollow::default(); n];
+        let mut reached = vec![0.0_f32; n];
         loop {
             let (status, done_all) = match board.0.lock() {
                 Ok(g) => (g.1.clone(), g.1.iter().all(|&x| x == 2)),
@@ -2833,6 +3017,9 @@ pub fn solve_junction_states(
                     let mut last = None;
                     while let Ok(p) = rx.try_recv() {
                         last = Some(p);
+                    }
+                    if let Some(p) = &last {
+                        grads[k] = Some(p.grad_inf);
                     }
                     if let (Some(p), Some(fk)) = (last, f) {
                         if k == fk {
@@ -2853,10 +3040,19 @@ pub fn solve_junction_states(
                     }
                     focus = fk;
                 }
-                let (phase, start) = match f.map(|fk| lives[fk].lock()) {
-                    Some(Ok(mut l)) => (l.phase.clone(), l.start.take()),
-                    _ => (String::new(), None),
+                let (phase, start, lead) = match f.map(|fk| lives[fk].lock()) {
+                    Some(Ok(mut l)) => (l.stage_line(), l.start.take(), l.gauge.clone()),
+                    _ => (String::new(), None, crate::progress::RunGauge::default()),
                 };
+                let finished = status.iter().filter(|&&x| x == 2).count();
+                let (spent, on) = batch_work(
+                    &lives,
+                    |k| status[k] == 1,
+                    |k| status[k] == 2,
+                    &grads,
+                    &mut follows,
+                    &mut reached,
+                );
                 let ab = abandoned.lock().map(|a| a.clone()).unwrap_or_default();
                 let res: Vec<Option<StateScore>> = (0..n)
                     .map(|k| {
@@ -2890,6 +3086,14 @@ pub fn solve_junction_states(
                     if start.is_some() {
                         l.start = start;
                     }
+                    l.gauge.batch = Some(crate::progress::Batch {
+                        done: finished,
+                        spent,
+                        n,
+                        at_once: running.len().max(1),
+                        lead: Box::new(lead),
+                        running: Some(on),
+                    });
                     l.search = Some(StateSearch {
                         n,
                         running: running.iter().map(|k| k + 1).collect(),
@@ -3024,9 +3228,25 @@ pub(crate) enum PhaseGate<'a> {
     Off,
 }
 
-/// The case for `build`: the one-copy reference solve and the placement for an assembly, then
-/// the build, its phase gate read as `gate` says and its start lines describing `start` (the
-/// coordinates the fold is given, when it is given any). `None` when cancelled.
+/// When a build runs an assembly's one-copy reference solve ([`copy_baseline`], under
+/// `assembly_strain_report`): only for a solve whose result the run reports. The reference is
+/// a solve of its own, the same whatever follows, so skipping it elsewhere changes no result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Baseline {
+    /// The result is reported (a run's last fold): run it.
+    Run,
+    /// The result is not reported with it (a first fold a final stage follows, a score, a
+    /// gradient check, the break test's re-relaxes): skip it.
+    Skip,
+    /// A run's first fold with no final stage set: run it unless the build's phase gate frees
+    /// loops, when a final solve follows and runs its own.
+    UnlessFreed,
+}
+
+/// The case for `build`: the placement for an assembly, then the build, its phase gate read as
+/// `gate` says and its start lines describing `start` (the coordinates the fold is given, when
+/// it is given any), then the one-copy reference solve as `baseline` says. `None` when
+/// cancelled.
 #[allow(clippy::too_many_arguments)]
 fn build_for(
     files: &DesignFiles,
@@ -3034,6 +3254,7 @@ fn build_for(
     reference: Option<&(PathBuf, PathBuf)>,
     build: &BuildSpec<'_>,
     gate: PhaseGate<'_>,
+    baseline_when: Baseline,
     wiring: Option<Wiring<'_>>,
     extra_open: &[String],
     start: Option<&rnatwine_core::geom::Positions>,
@@ -3047,27 +3268,6 @@ fn build_for(
     };
     let loops = loop_roles_joined(files, &joined)?;
     require_roles(files, &loops)?;
-    // The free copy the per-copy strain figure subtracts (`assembly_strain_report`); nothing is
-    // placed from it. `None` for everything that assembles nothing, which is every design run.
-    // Named in the view, and stopped by the run's Cancel, though its iterates are not drawn.
-    let baseline = match build {
-        BuildSpec::Assembled(spec) if flags.assembly_strain_report && !spec.has_copy_designs() => {
-            let cancel = wiring.map(|(_, c, _, _, live)| {
-                if spec.copies > 1 {
-                    if let Ok(mut l) = live.lock() {
-                        l.phase = "one-copy reference solve".into();
-                    }
-                }
-                c
-            });
-            match copy_baseline_cancellable(files, flags, reference, spec, cancel) {
-                Ok(b) => b,
-                Err(_) if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) => return Ok(None),
-                Err(e) => return Err(e),
-            }
-        }
-        _ => None,
-    };
     // A lattice's Staged template: the same one-copy solve through its pre-relax ramps only (the
     // final relax cut to one iteration).
     let staged = match build {
@@ -3124,6 +3324,33 @@ fn build_for(
         }
     }
     let build_s = t0.elapsed().as_secs_f64();
+    // The free copy the per-copy strain figure subtracts (`assembly_strain_report`); nothing is
+    // placed from it, so it runs after the build, and only for a result the run reports
+    // ([`Baseline`]). `None` for everything that assembles nothing, which is every design run.
+    // Shown in the view by name, with its stages and the run's progress bar, its iterates drawn
+    // on the copy on screen, and stopped by the run's Cancel.
+    let wanted = match baseline_when {
+        Baseline::Run => true,
+        Baseline::Skip => false,
+        Baseline::UnlessFreed => case.phase_free_loops.is_empty(),
+    };
+    let baseline = match build {
+        BuildSpec::Assembled(spec)
+            if wanted && flags.assembly_strain_report && !spec.has_copy_designs() =>
+        {
+            let cancel = wiring.map(|w| w.1);
+            let got = match wiring {
+                Some(w) => copy_baseline_shown(files, flags, reference, spec, w),
+                None => copy_baseline_cancellable(files, flags, reference, spec, None),
+            };
+            match got {
+                Ok(b) => b,
+                Err(_) if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) => return Ok(None),
+                Err(e) => return Err(e),
+            }
+        }
+        _ => None,
+    };
     // A placed start (facing, belt, swung arms, a turned isomer, a lattice); rests stay drawn.
     let assembled_start = case.assembly.as_ref().and_then(|p| p.start_nm.clone());
     Ok(Some(Built { case, loops, baseline, build_s, assembled_start }))
@@ -3150,22 +3377,14 @@ pub fn solve_blocking_spec(
     // of the same joins. A chain, or a belt started alone, takes it here; the ring-start search
     // relaxes it as one more start. Any other assembly starts as before, and says why.
     let mut bent_notes = Vec::new();
-    if let (BuildSpec::Assembled(spec), None, true) = (build, start_from, flags.assembly_bent_start)
-    {
-        use rnatwine_core::model::bent_start::{repeat_pattern, Pattern};
-        let pattern = repeat_pattern(spec);
-        let searched = flags.assembly_belt && flags.assembly_expand && ring_of_three_or_more(spec);
-        let alone = match pattern {
-            Pattern::Chain { period } => Ok((period, false)),
-            Pattern::Ring { period } if period > 1 => Ok((period, true)),
-            Pattern::Ring { .. } if searched => Err(None),
-            Pattern::Ring { period } if flags.assembly_belt => Ok((period, true)),
-            Pattern::Ring { .. } => Err(Some(
-                "the ring starts from the ring construction (assembly_belt off)".to_string(),
-            )),
-            Pattern::Other(why) => Err(Some(why)),
-        };
-        match alone {
+    let path = bent_path(flags, build, start_from);
+    if let Some((_, _, _, _, live)) = wiring {
+        if let Ok(mut l) = live.lock() {
+            l.gauge.declare(run_parts(flags, build, path.is_ok(), false));
+        }
+    }
+    if let BuildSpec::Assembled(spec) = build {
+        match path {
             Ok((period, ring)) => match bent_start(files, flags, spec, period, ring, wiring)? {
                 None => return Ok(None),
                 Some(Ok((starts, note, secs))) => {
@@ -3173,7 +3392,19 @@ pub fn solve_blocking_spec(
                         files, flags, reference, build, spec, period, starts, note, secs, wiring,
                     );
                 }
-                Some(Err(why)) => bent_notes.push(format!("bent-copy start not used: {why}")),
+                Some(Err(why)) => {
+                    bent_notes.push(format!("bent-copy start not used: {why}"));
+                    // The relax runs as any other: its parts are the plain run's.
+                    if let Some((_, _, _, _, live)) = wiring {
+                        if let Ok(mut l) = live.lock() {
+                            if l.gauge.nested == 0 {
+                                let cut = l.gauge.parts.iter().any(|p| p.0 == part::CUT_COPY);
+                                l.gauge.parts.clear();
+                                l.gauge.declare(run_parts(flags, build, false, cut));
+                            }
+                        }
+                    }
+                }
             },
             Err(Some(why)) => bent_notes.push(format!("bent-copy start not used: {why}")),
             Err(None) => {}
@@ -3181,6 +3412,90 @@ pub fn solve_blocking_spec(
     }
     let out = solve_blocking_spec_placed(files, flags, reference, build, start_from, wiring)?;
     Ok(out.map(|s| if bent_notes.is_empty() { s } else { with_notices(s, bent_notes) }))
+}
+
+/// Whether a run of `build` from `start_from` takes the bent-copy start, as its period and
+/// whether it closes a ring; `Err(Some(why))` when it would but does not, `Err(None)` when the
+/// start is not its case (a design, a start given, the start off, a ring the search starts).
+fn bent_path(
+    flags: &Flags,
+    build: &BuildSpec<'_>,
+    start_from: Option<&Positions>,
+) -> std::result::Result<(usize, bool), Option<String>> {
+    use rnatwine_core::model::bent_start::{repeat_pattern, Pattern};
+    let (BuildSpec::Assembled(spec), None, true) = (build, start_from, flags.assembly_bent_start)
+    else {
+        return Err(None);
+    };
+    let searched = flags.assembly_belt && flags.assembly_expand && ring_of_three_or_more(spec);
+    match repeat_pattern(spec) {
+        Pattern::Chain { period } => Ok((period, false)),
+        Pattern::Ring { period } if period > 1 => Ok((period, true)),
+        Pattern::Ring { .. } if searched => Err(None),
+        Pattern::Ring { period } if flags.assembly_belt => Ok((period, true)),
+        Pattern::Ring { .. } => {
+            Err(Some("the ring starts from the ring construction (assembly_belt off)".to_string()))
+        }
+        Pattern::Other(why) => Err(Some(why)),
+    }
+}
+
+/// The parts of a run of `build`, for its progress bar ([`crate::progress`]): the bent-copy
+/// path's three (`bent`) or one relax after the one-copy reference solve when the run has one,
+/// and the cut-copy reference solve after them when the run has one and says its last word
+/// here (`cut`).
+fn run_parts(
+    flags: &Flags,
+    build: &BuildSpec<'_>,
+    bent: bool,
+    cut: bool,
+) -> Vec<(&'static str, f64)> {
+    use crate::progress::{one_copy_weight, BENT_PATH_SHARES};
+    let copy = match build {
+        BuildSpec::Assembled(s)
+            if flags.assembly_strain_report && !s.has_copy_designs() && s.copies > 1 =>
+        {
+            Some(one_copy_weight(s.copies))
+        }
+        _ => None,
+    };
+    let mut parts = Vec::new();
+    if bent {
+        parts.extend(
+            [part::SHORT_CHAIN, part::SEEDS, part::STARTS].into_iter().zip(BENT_PATH_SHARES),
+        );
+    } else {
+        parts.extend(copy.map(|w| (part::REFERENCE, w)));
+        parts.push((part::RELAX, 1.0));
+    }
+    if cut {
+        parts.extend(copy.map(|w| (part::CUT_COPY, w)));
+    }
+    parts
+}
+
+/// A batch's work for its progress ([`crate::progress::Batch`]): the fractions done of the
+/// solves still running (`running`), summed, each by its own live gauge and its stage's gauge
+/// from its last gradient, and the work the finished took, each as far as it had come when
+/// last seen running (`seen`, kept by the caller), so a solve stopped early counts as what it ran.
+fn batch_work(
+    lives: &[Arc<Mutex<Live>>],
+    running: impl Fn(usize) -> bool,
+    finished: impl Fn(usize) -> bool,
+    grads: &[Option<f64>],
+    follows: &mut [crate::progress::StageFollow],
+    seen: &mut [f32],
+) -> (f32, f32) {
+    let stop = rnatwine_core::solve::lbfgs::GRAD_STOP_PN;
+    let mut on = 0.0;
+    for k in (0..lives.len()).filter(|&k| running(k)) {
+        let Ok(l) = lives[k].lock() else { continue };
+        let within = grads[k].map_or(0.0, |g| follows[k].update(&l.stage_line(), g, stop));
+        seen[k] = seen[k].max(l.gauge.fraction(within));
+        on += seen[k];
+    }
+    let spent = (0..lives.len()).filter(|&k| finished(k)).map(|k| seen[k]).sum();
+    (spent, on)
 }
 
 /// One start's solve, as [`solve_side_by_side`] returns it: the result and its wall seconds,
@@ -3209,14 +3524,16 @@ fn solve_side_by_side(
     // on its threads, so neither does the kept start.
     let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
     let workers =
-        rnatwine_core::solve::pool::thread_cap().unwrap_or((cores / 2).max(1)).clamp(1, n.max(1));
+        rnatwine_core::solve::pool::thread_budget(cores, rnatwine_core::solve::pool::thread_cap())
+            .min(n.max(1));
     let cancels: Vec<Arc<AtomicBool>> = (0..n).map(|_| Arc::new(AtomicBool::new(false))).collect();
     let (txs, rxs): (Vec<_>, Vec<_>) = (0..n).map(|_| mpsc::channel::<Progress>()).unzip();
     let previews: Vec<Arc<Mutex<Option<Vec<f64>>>>> =
         (0..n).map(|_| Arc::new(Mutex::new(None))).collect();
     let counters: Vec<Arc<AtomicUsize>> = (0..n).map(|_| Arc::new(AtomicUsize::new(0))).collect();
+    let want_start = wiring.is_some_and(|(_, _, _, _, l)| l.lock().is_ok_and(|l| l.want_start));
     let lives: Vec<Arc<Mutex<Live>>> =
-        (0..n).map(|_| Arc::new(Mutex::new(Live::default()))).collect();
+        (0..n).map(|_| Arc::new(Mutex::new(Live { want_start, ..Live::default() }))).collect();
     let status: Vec<AtomicUsize> = (0..n).map(|_| AtomicUsize::new(0)).collect();
     let next = AtomicUsize::new(0);
     #[allow(clippy::type_complexity)]
@@ -3246,11 +3563,22 @@ fn solve_side_by_side(
             });
         }
         // The monitor: the run's Cancel reaches every start, and the progress shown is the
-        // lowest-numbered start's still relaxing.
-        if let Some((tx, cancel, _, _, live)) = wiring {
+        // lowest-numbered start's still relaxing: its messages, its iterates, its assembled
+        // start once, and its stage after the batch's count.
+        if let Some((tx, cancel, preview, snapshots, live)) = wiring {
+            let mut seen = vec![0usize; n];
+            let mut shown = None;
+            let mut grads: Vec<Option<f64>> = vec![None; n];
+            let mut follows = vec![crate::progress::StageFollow::default(); n];
+            let mut reached = vec![0.0_f32; n];
             loop {
                 let st: Vec<usize> = status.iter().map(|s| s.load(Ordering::SeqCst)).collect();
                 if st.iter().all(|&x| x == 2) {
+                    if let Ok(mut l) = live.lock() {
+                        if let Some(b) = l.gauge.batch.as_mut() {
+                            b.done = b.n;
+                        }
+                    }
                     break;
                 }
                 if cancel.load(Ordering::Relaxed) {
@@ -3262,17 +3590,57 @@ fn solve_side_by_side(
                     while let Ok(m) = rx.try_recv() {
                         last = Some(m);
                     }
+                    if let Some(m) = &last {
+                        grads[k] = Some(m.grad_inf);
+                    }
                     if let (Some(m), Some(f)) = (last, focus) {
                         if k == f {
                             let _ = tx.send(m);
                         }
                     }
                 }
+                let (spent, on) = batch_work(
+                    &lives,
+                    |k| st[k] == 1,
+                    |k| st[k] == 2,
+                    &grads,
+                    &mut follows,
+                    &mut reached,
+                );
+                if let Some(f) = focus {
+                    let c = counters[f].load(Ordering::Relaxed);
+                    if c != seen[f] || shown != Some(f) {
+                        seen[f] = c;
+                        if let (Ok(src), Ok(mut dst)) = (previews[f].lock(), preview.lock()) {
+                            if src.is_some() {
+                                dst.clone_from(&src);
+                                snapshots.fetch_add(1, Ordering::Relaxed);
+                            }
+                        }
+                    }
+                    shown = Some(f);
+                }
+                let (start, lead, stage) = match focus.map(|f| lives[f].lock()) {
+                    Some(Ok(mut l)) => (l.start.take(), l.gauge.clone(), l.stage_line()),
+                    _ => (None, crate::progress::RunGauge::default(), String::new()),
+                };
+                let done = st.iter().filter(|&&x| x == 2).count();
                 if let Ok(mut l) = live.lock() {
-                    l.phase = format!(
-                        "{what}: {} of {n} relaxed, {workers} at once",
-                        st.iter().filter(|&&x| x == 2).count()
-                    );
+                    let count = format!("{what}: {done} of {n} relaxed, {workers} at once");
+                    l.phase =
+                        if stage.is_empty() { count } else { format!("{count} \u{b7} {stage}") };
+                    if start.is_some() {
+                        l.start = start;
+                    }
+                    let lead = Box::new(lead);
+                    l.gauge.batch = Some(crate::progress::Batch {
+                        done,
+                        spent,
+                        n,
+                        at_once: workers,
+                        lead,
+                        running: Some(on),
+                    });
                 }
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
@@ -3312,6 +3680,21 @@ fn solve_bent_starts(
         .filter(|&k| n_min <= SHORT_CHAIN_KEEP_MINIMA || k == 0 || starts[k].0 != starts[k - 1].0)
         .collect();
     let mut results: Vec<StartSolve> = (0..starts.len()).map(|_| None).collect();
+    // The bar counts both batches as one: the second's size, until the first ranks the
+    // minima, as the share of the rest the kept minima would take.
+    let count_from = |before: usize, all: usize| {
+        if let Some((_, _, _, _, live)) = wiring {
+            if let Ok(mut l) = live.lock() {
+                if before == 0 {
+                    l.gauge.enter(part::STARTS);
+                }
+                l.gauge.batch_of = Some((before, all));
+            }
+        }
+    };
+    let rest_guess =
+        (starts.len() - firsts.len()) * SHORT_CHAIN_KEEP_MINIMA.min(n_min) / n_min.max(1);
+    count_from(0, firsts.len() + rest_guess);
     let run = |ks: &[usize], results: &mut Vec<StartSolve>| {
         let refs: Vec<&Positions> = ks.iter().map(|&k| &starts[k].3).collect();
         let (got, wall, workers) =
@@ -3339,6 +3722,7 @@ fn solve_bent_starts(
         let rest: Vec<usize> = (0..starts.len())
             .filter(|k| !firsts.contains(k) && kept.contains(&starts[*k].0))
             .collect();
+        count_from(firsts.len(), firsts.len() + rest.len());
         wall_all += run(&rest, &mut results).0;
     }
     let mut solved: Vec<(f64, f64, Solved, f64)> = Vec::new();
@@ -3644,6 +4028,7 @@ fn bent_start(
     if let Some((_, _, _, _, live)) = wiring {
         if let Ok(mut l) = live.lock() {
             l.phase = format!("bent-copy start: the {}-copy chain", short.copies);
+            l.gauge.enter(part::SHORT_CHAIN);
         }
     }
     let t0 = std::time::Instant::now();
@@ -3728,6 +4113,11 @@ fn bent_start(
                     })
                     .collect();
                 let refs: Vec<&Positions> = seeds.iter().map(|s| &s.1).collect();
+                if let Some((_, _, _, _, live)) = wiring {
+                    if let Ok(mut l) = live.lock() {
+                        l.gauge.enter(part::SEEDS);
+                    }
+                }
                 let (results, _, _) = solve_side_by_side(
                     files,
                     flags,
@@ -3952,6 +4342,11 @@ fn solve_blocking_spec_placed(
         {
             let (states, opens) = junction_states_noted(files, spec)?;
             if states.len() > 1 {
+                // Each conformer runs the reference solve in its own build.
+                set_gauge(wiring, |g| {
+                    g.reweigh(part::REFERENCE, |_| 0.0);
+                    g.reach(part::RELAX);
+                });
                 let out = solve_junction_states(
                     files, flags, reference, spec, &states, start_from, wiring,
                 )?;
@@ -3983,6 +4378,7 @@ fn solve_blocking_spec_placed(
         {
             let last = staged.clone().unwrap_or_else(|| Flags { dom_bend: false, ..flags.clone() });
             let quick = Flags { quick_start: true, ..last };
+            set_gauge(wiring, |g| g.fold = (0, 1));
             let out = solve_one(
                 files,
                 &quick,
@@ -3990,6 +4386,7 @@ fn solve_blocking_spec_placed(
                 build,
                 Some(start),
                 PhaseGate::Off,
+                Baseline::Run,
                 wiring,
                 &[],
             )?;
@@ -4011,7 +4408,36 @@ fn solve_blocking_spec_placed(
             }));
         }
     }
+    // Driver-first: the clasps close one stage at a time before the usual solves, which then
+    // start where the last stage ended (`kl_close`). The schedule only.
+    let tail = if staged.is_some() { 2 } else { 1 };
+    let mut kl_close = None;
+    let mut pre = (0.0, 0.0, None::<Positions>);
+    if flags.kl_close_order == rnatwine_core::config::KlCloseOrder::DriverFirst {
+        let Some((record, secs)) =
+            close_in_order(files, flags, reference, build, start_from, tail, wiring)?
+        else {
+            return Ok(None);
+        };
+        pre = secs;
+        kl_close = Some(record);
+    }
+    let (pre_build_s, pre_solve_s, pre_end) = pre;
+    let n_pre = kl_close.as_ref().map_or(0, |k: &crate::kl_close::KlClose| k.stages.len());
+    let start_from = pre_end.as_ref().or(start_from);
+    let finish = |mut s: Solved| -> Solved {
+        s.build_s += pre_build_s;
+        s.solve_s += pre_solve_s;
+        s.kl_close.clone_from(&kl_close);
+        s
+    };
     let first = Flags { xo_stage: false, ..flags.clone() };
+    // One fold, or two when a final stage follows (the second is known for loops the phase
+    // gate frees only once the first is built: [`solve_one`]).
+    set_gauge(wiring, |g| g.fold = (n_pre, n_pre + tail));
+    // The first fold runs the one-copy reference solve only when it is the result: a final
+    // stage, or a final solve after a gate that frees loops, runs its own ([`Baseline`]).
+    let first_baseline = if staged.is_some() { Baseline::Skip } else { Baseline::UnlessFreed };
     let Some(s1) = solve_one(
         files,
         &first,
@@ -4019,6 +4445,7 @@ fn solve_blocking_spec_placed(
         build,
         start_from,
         PhaseGate::Start(start_from),
+        first_baseline,
         wiring,
         &[],
     )?
@@ -4028,7 +4455,7 @@ fn solve_blocking_spec_placed(
     let last = match &staged {
         Some(last) => last.clone(),
         None if s1.case.phase_free_loops.is_empty() => {
-            return Ok(Some(with_notices(s1, search_notes)));
+            return Ok(Some(with_notices(finish(s1), search_notes)));
         }
         // From a relaxed shape, as the final crossover stage: the domain-bend drive is off.
         None => Flags { dom_bend: false, ..flags.clone() },
@@ -4040,10 +4467,21 @@ fn solve_blocking_spec_placed(
             } else {
                 "final solve, every cage whole".into()
             };
+            l.gauge.fold = (n_pre + 1, n_pre + 2);
+            l.gauge.stage.clear();
         }
     }
-    let Some(mut s2) =
-        solve_one(files, &last, reference, build, Some(&s1.pos), PhaseGate::Off, wiring, &[])?
+    let Some(mut s2) = solve_one(
+        files,
+        &last,
+        reference,
+        build,
+        Some(&s1.pos),
+        PhaseGate::Off,
+        Baseline::Run,
+        wiring,
+        &[],
+    )?
     else {
         return Ok(None);
     };
@@ -4090,7 +4528,145 @@ fn solve_blocking_spec_placed(
     s2.phase_scheduled = s1.case.phase_free_loops.clone();
     // The run is described by the flags it was asked for; the stage's own are derived.
     s2.flags = flags.clone();
-    Ok(Some(with_notices(s2, search_notes)))
+    Ok(Some(with_notices(finish(s2), search_notes)))
+}
+
+/// The driver-first record, and the stages' build and solve seconds with where they ended.
+type PreStages = (crate::kl_close::KlClose, (f64, f64, Option<Positions>));
+
+/// The driver-first stages before a relax's usual solves (`kl_close_order =
+/// "driver_first"`): with the clasps in order ([`crate::kl_close::clasp_order`]), one solve
+/// per clasp but the last, the first with only the driver closing and each next with one
+/// more, the clasps still to come given the role open. Each stage starts where the one before
+/// ended, gated where it starts, so a seated clasp is caged whole and the newly closing one
+/// held to its rungs; stages after the first are warm starts, without the domain-bend drive
+/// and capped at [`crate::kl_close::FOLLOWER_MAXITER`] iterations. A driver not seated after
+/// its stage sets the stages aside: the usual solves then start from the run's start, every
+/// clasp closing together. Returns the record and the stages' build and solve seconds with
+/// where they ended (`None`: the run's own start stands); `None` when cancelled. `tail`: the
+/// usual solves to come, for the progress bar.
+///
+/// # Errors
+/// A `kl_close_keys` key that is not a clasp, or a stage's solve failing.
+#[allow(clippy::too_many_arguments)]
+fn close_in_order(
+    files: &DesignFiles,
+    flags: &Flags,
+    reference: Option<&(PathBuf, PathBuf)>,
+    build: &BuildSpec<'_>,
+    start: Option<&Positions>,
+    tail: usize,
+    wiring: Option<Wiring<'_>>,
+) -> Result<Option<PreStages>> {
+    use crate::kl_close::{
+        clasp_order, halves_apart_nm, KlClose, Stage, FOLLOWER_MAXITER, SEATED_GAP_TOL_ANG,
+    };
+    use rnatwine_core::model::loop_roles::Role;
+    let assembly = match build {
+        BuildSpec::Assembled(spec) => Some(*spec),
+        _ => None,
+    };
+    let loops = loop_roles_for(files, assembly)?;
+    let apart = |l: &rnatwine_core::model::loop_roles::LoopInfo| {
+        start.and_then(|p| halves_apart_nm(p, l.halves)).unwrap_or(l.drawn_nm)
+    };
+    let (order, chosen_by) = clasp_order(&loops, &apart, &flags.kl_close_keys)?;
+    let mut record = KlClose { order: order.clone(), chosen_by, stages: Vec::new(), note: None };
+    if order.len() < 2 {
+        record.note = Some(format!(
+            "{} clasp(s) to order: the loops close together, as under \"together\"",
+            order.len()
+        ));
+        return Ok(Some((record, (0.0, 0.0, None))));
+    }
+    let keys: Vec<String> = order.into_iter().map(|o| o.0).collect();
+    let n = keys.len() - 1;
+    let (mut build_s, mut solve_s) = (0.0, 0.0);
+    let mut at: Option<Positions> = None;
+    for k in 0..n {
+        let mut stage_files = files.clone();
+        let mut roles = stage_files.roles.clone().unwrap_or_default();
+        for later in &keys[k + 1..] {
+            roles.insert(later.clone(), Role::Open);
+        }
+        stage_files.roles = Some(roles);
+        let stage_flags = Flags {
+            xo_stage: false,
+            assembly_strain_report: false,
+            dom_bend: flags.dom_bend && k == 0,
+            plain_maxiter: if k == 0 {
+                flags.plain_maxiter
+            } else {
+                flags.plain_maxiter.min(FOLLOWER_MAXITER)
+            },
+            stall_kicks: if k == 0 { flags.stall_kicks } else { 0 },
+            ..flags.clone()
+        };
+        if let Some((_, _, _, _, live)) = wiring {
+            if let Ok(mut l) = live.lock() {
+                l.phase = format!(
+                    "closing loops one at a time: stage {} of {} ({} closing)",
+                    k + 1,
+                    n,
+                    keys[..=k].join(", ")
+                );
+                l.gauge.fold = (k, n + tail);
+                l.gauge.stage.clear();
+            }
+        }
+        let from = at.as_ref().or(start);
+        let Some(s) = solve_one(
+            &stage_files,
+            &stage_flags,
+            reference,
+            build,
+            from,
+            PhaseGate::Start(from),
+            Baseline::Skip,
+            wiring,
+            &[],
+        )?
+        else {
+            return Ok(None);
+        };
+        build_s += s.build_s;
+        solve_s += s.solve_s;
+        // The clasp the stage added, in every copy: the worst copy's.
+        let added = &keys[k];
+        let copies = format!("{added}#");
+        let mine: Vec<&rnatwine_core::analysis::report::KlDetail> =
+            s.report.kl.iter().filter(|d| d.key == *added || d.key.starts_with(&copies)).collect();
+        let worst = |f: fn(&rnatwine_core::analysis::report::KlDetail) -> f64| {
+            mine.iter().map(|d| f(d)).fold(0.0, f64::max)
+        };
+        let (gap, target) = (worst(|d| d.gap_ang), worst(|d| d.gap_target_ang));
+        let twist = worst(|d| d.twist_error_deg);
+        let formed = !mine.is_empty() && mine.iter().all(|d| d.formed);
+        let met = mine.iter().all(|d| (d.gap_ang - d.gap_target_ang).abs() <= SEATED_GAP_TOL_ANG);
+        let seated = !mine.is_empty() && (formed || met);
+        record.stages.push(Stage {
+            active: keys[..=k].to_vec(),
+            energy: s.energy,
+            termination: s.report.termination.as_str().to_string(),
+            iterations: s.report.n_iter,
+            solve_s: s.solve_s,
+            gap_ang: gap,
+            gap_target_ang: target,
+            twist_error_deg: twist,
+            formed,
+            seated,
+        });
+        if k == 0 && !seated {
+            record.note = Some(format!(
+                "the driver {added} was not seated after its stage (gap {gap:.2} A against \
+                 {target:.2}, register {twist:.2} deg off): the clasps closed together from the \
+                 run's start"
+            ));
+            return Ok(Some((record, (build_s, solve_s, None))));
+        }
+        at = Some(s.pos);
+    }
+    Ok(Some((record, (build_s, solve_s, at))))
 }
 
 /// A per-term finite-difference check of the model a [`score`] evaluates, at one geometry.
@@ -4131,8 +4707,17 @@ pub fn gradient_check(
 ) -> Result<GradientCheck> {
     let build = assembly.map_or(BuildSpec::Design, BuildSpec::Assembled);
     let model = final_model(flags);
-    let Some(Built { mut case, build_s, .. }) =
-        build_for(files, &model, reference, &build, PhaseGate::Off, None, &[], None)?
+    let Some(Built { mut case, build_s, .. }) = build_for(
+        files,
+        &model,
+        reference,
+        &build,
+        PhaseGate::Off,
+        Baseline::Skip,
+        None,
+        &[],
+        None,
+    )?
     else {
         anyhow::bail!("the build was cancelled");
     };
@@ -4183,8 +4768,17 @@ fn start_gradient_under_final_model(
     start: &rnatwine_core::geom::Positions,
 ) -> Result<Option<f64>> {
     let model = final_model(flags);
-    let Some(Built { mut case, .. }) =
-        build_for(files, &model, reference, build, PhaseGate::Off, None, &[], None)?
+    let Some(Built { mut case, .. }) = build_for(
+        files,
+        &model,
+        reference,
+        build,
+        PhaseGate::Off,
+        Baseline::Skip,
+        None,
+        &[],
+        None,
+    )?
     else {
         return Ok(None);
     };
@@ -4206,10 +4800,20 @@ fn solve_facing_offsets(
 ) -> Result<Option<Solved>> {
     let mut best: Option<(f64, Solved)> = None;
     let mut tried = Vec::new();
-    for d in rnatwine_core::model::assembly::FACING_OFFSETS_NM {
+    let offsets = rnatwine_core::model::assembly::FACING_OFFSETS_NM;
+    // Each try runs the reference solve in its own build, and the relax is the tries' work.
+    set_gauge(wiring, |g| {
+        g.reweigh(part::REFERENCE, |_| 0.0);
+        g.reweigh(part::RELAX, |w| w * offsets.len() as f64);
+        g.reach(part::RELAX);
+    });
+    for (k, d) in offsets.into_iter().enumerate() {
         if let Some((_, _, _, _, live)) = wiring {
             if let Ok(mut l) = live.lock() {
                 l.phase = format!("facing offset {d:.1} nm");
+                l.gauge.tries = (k, offsets.len());
+                l.gauge.try_label =
+                    format!("facing offset {d:.1} nm, {} of {}", k + 1, offsets.len());
             }
         }
         let f = Flags { assembly_facing_offset_nm: Some(d), ..flags.clone() };
@@ -4365,6 +4969,15 @@ fn solve_ring_starts(
 
 /// One relax: [`solve_blocking_spec`] without the final crossover stage, from `start_from`
 /// (the build's own start when `None`), its phase gate read as `gate` says.
+/// Change the run's gauge, when there is a run.
+fn set_gauge(wiring: Option<Wiring<'_>>, change: impl FnOnce(&mut crate::progress::RunGauge)) {
+    if let Some((_, _, _, _, live)) = wiring {
+        if let Ok(mut l) = live.lock() {
+            change(&mut l.gauge);
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn solve_one(
     files: &DesignFiles,
@@ -4373,14 +4986,33 @@ fn solve_one(
     build: &BuildSpec<'_>,
     start_from: Option<&rnatwine_core::geom::Positions>,
     gate: PhaseGate<'_>,
+    baseline_when: Baseline,
     wiring: Option<Wiring<'_>>,
     extra_open: &[String],
 ) -> Result<Option<Solved>> {
-    let Some(Built { mut case, loops, baseline, build_s, assembled_start }) =
-        build_for(files, flags, reference, build, gate, wiring, extra_open, start_from)?
+    let Some(Built { mut case, loops, baseline, build_s, assembled_start }) = build_for(
+        files,
+        flags,
+        reference,
+        build,
+        gate,
+        baseline_when,
+        wiring,
+        extra_open,
+        start_from,
+    )?
     else {
         return Ok(None);
     };
+    // Past its build (and the reference solve in it), the run is at its relax; a first fold
+    // whose gate frees loops has a second ([`solve_blocking_spec_placed`]).
+    let freed = matches!(gate, PhaseGate::Start(_)) && !case.phase_free_loops.is_empty();
+    set_gauge(wiring, |g| {
+        g.reach(part::RELAX);
+        if freed {
+            g.fold.1 = g.fold.1.max(2);
+        }
+    });
     // `quick_start` is for a start the caller supplies, a shape already relaxed; the copies
     // placed here are a start of the fold's own, which the start-up stages are for.
     let quick_flags;
@@ -4473,6 +5105,7 @@ fn solve_one(
             kl_break: None,
             ring_starts: None,
             start_at_minimum: None,
+            kl_close: None,
         },
         Vec::new(),
     )))
@@ -4503,8 +5136,17 @@ pub fn start_handedness(
         s
     });
     let build = spec.as_ref().map_or(BuildSpec::Design, BuildSpec::Assembled);
-    let Some(Built { case, .. }) =
-        build_for(files, &flags, reference, &build, PhaseGate::Start(None), None, &[], None)?
+    let Some(Built { case, .. }) = build_for(
+        files,
+        &flags,
+        reference,
+        &build,
+        PhaseGate::Start(None),
+        Baseline::Skip,
+        None,
+        &[],
+        None,
+    )?
     else {
         bail!("the build was cancelled");
     };
@@ -4561,8 +5203,17 @@ pub fn score(
     let build = assembly.map_or(BuildSpec::Design, BuildSpec::Assembled);
     let model = final_model(flags);
     let model_flags = &model;
-    let Some(Built { mut case, loops, build_s, .. }) =
-        build_for(files, model_flags, reference, &build, PhaseGate::Off, None, &[], None)?
+    let Some(Built { mut case, loops, build_s, .. }) = build_for(
+        files,
+        model_flags,
+        reference,
+        &build,
+        PhaseGate::Off,
+        Baseline::Skip,
+        None,
+        &[],
+        None,
+    )?
     else {
         anyhow::bail!("the build was cancelled");
     };
@@ -4618,17 +5269,25 @@ fn with_notices(mut s: Solved, notes: Vec<String>) -> Solved {
 /// Before anything is written, when an assembly's topology would replace the design's own;
 /// then as the rendering and the writes fail.
 pub fn write_relaxed_dat(solved: &Solved, out: impl AsRef<Path>) -> Result<Option<PathBuf>> {
+    write_relaxed_dat_of(solved.parts(), out)
+}
+
+/// [`write_relaxed_dat`] of any run's parts: an earlier run's, over its rebuilt case.
+///
+/// # Errors
+/// As [`write_relaxed_dat`].
+pub fn write_relaxed_dat_of(run: RunParts<'_>, out: impl AsRef<Path>) -> Result<Option<PathBuf>> {
     let out = out.as_ref();
-    if solved.case.assembly.as_ref().is_some_and(|a| !a.copy_designs.is_empty()) {
+    if run.case.assembly.as_ref().is_some_and(|a| !a.copy_designs.is_empty()) {
         bail!(
             "a relaxed .dat holds copies of one design (its rows repeat the design's own), and \
              this assembly's copies are cut from different designs; export the PDB instead"
         );
     }
-    let frame = &solved.case.copy_frame;
-    let copies = if frame.com.is_empty() { 1 } else { solved.pos.len() / frame.com.len() };
+    let frame = &run.case.copy_frame;
+    let copies = if frame.com.is_empty() { 1 } else { run.pos.len() / frame.com.len() };
     let top_out = out.with_extension("top");
-    let own = solved.files.top.as_ref().is_some_and(|t| {
+    let own = run.files.top.as_ref().is_some_and(|t| {
         top_out.exists() && std::fs::canonicalize(&top_out).ok() == std::fs::canonicalize(t).ok()
     });
     if own && copies > 1 {
@@ -4638,26 +5297,26 @@ pub fn write_relaxed_dat(solved: &Solved, out: impl AsRef<Path>) -> Result<Optio
             top_out.display()
         );
     }
-    let template = std::fs::read_to_string(&solved.files.dat)
-        .with_context(|| format!("reading {}", solved.files.dat.display()))?;
+    let template = std::fs::read_to_string(&run.files.dat)
+        .with_context(|| format!("reading {}", run.files.dat.display()))?;
     let text = rnatwine_core::io::write_config::render_copies_from_str(
-        &solved.pos,
+        run.pos,
         &template,
         frame,
-        &solved.case.pairs,
+        &run.case.pairs,
     )
-    .map_err(|m| anyhow::anyhow!("{}: {m}", solved.files.dat.display()))
+    .map_err(|m| anyhow::anyhow!("{}: {m}", run.files.dat.display()))
     .with_context(|| format!("rendering {}", out.display()))?;
     std::fs::write(out, text).with_context(|| format!("writing {}", out.display()))?;
     // After the configuration, so a failure here cannot cost the structure —
     // and reported, so a missing sidecar is never silent.
-    crate::provenance::write_dat_provenance(out, &solved.flags)
-        .and_then(|()| crate::provenance::append_helix_provenance(out, &solved.case))
-        .and_then(|()| crate::provenance::append_termination_provenance(out, &solved.report))
+    crate::provenance::write_dat_provenance(out, run.flags)
+        .and_then(|()| crate::provenance::append_helix_provenance(out, run.case))
+        .and_then(|()| crate::provenance::append_termination_provenance(out, run.report))
         .with_context(|| {
             format!("writing {}", crate::provenance::dat_provenance_path(out).display())
         })?;
-    let Some(top) = solved.files.top.as_ref().filter(|_| !own) else { return Ok(None) };
+    let Some(top) = run.files.top.as_ref().filter(|_| !own) else { return Ok(None) };
     let topo =
         std::fs::read_to_string(top).with_context(|| format!("reading {}", top.display()))?;
     let topo = rnatwine_core::io::top::replicate_topology(&topo, copies)
@@ -5066,21 +5725,28 @@ pub fn thermal_spread(s: &mut Solved) -> Result<(rnatwine_core::solve::modes::Sp
 #[derive(Debug, Clone)]
 pub struct Flexibility {
     pub spread: rnatwine_core::solve::modes::Spread,
-    /// The modes the spread keeps (positive, not a rigid motion), softest first.
+    /// The modes the idle motion draws, softest first: positive, not a rigid motion, and
+    /// moving at least [`crate::breathe::COLLECTIVE_SHARE`] of the nucleotides
+    /// ([`crate::breathe::collective`]), from the [`Self::searched`] lowest.
     pub modes: Vec<rnatwine_core::solve::modes::Mode>,
+    /// How many of the lowest modes were searched: [`crate::breathe::search_size`], widened
+    /// ([`crate::breathe::widened`]) while fewer than [`crate::breathe::MIXED_MAX`] were found.
+    pub searched: usize,
     /// Wall time, s.
     pub secs: f64,
 }
 
-/// The thermal spread of `model` at `pos` ([`thermal_spread`]) and its kept modes. The model
-/// is taken by value: the Hessian is of the model without its symmetry, which the caller's
-/// own model must keep.
+/// The thermal spread of `model` at `pos` ([`thermal_spread`]) and the soft motions of the
+/// whole the idle motion draws, for a structure of `copies` copies. The model is taken by
+/// value: the Hessian is of the model without its symmetry, which the caller's own model must
+/// keep.
 ///
 /// # Errors
-/// When a factorisation fails, or the modes found a second time are not the spread's.
+/// When a factorisation fails.
 pub fn flexibility(
     mut model: rnatwine_core::solve::ElasticModel,
     pos: &Positions,
+    copies: usize,
 ) -> Result<Flexibility> {
     use rnatwine_core::solve::modes;
     let t0 = std::time::Instant::now();
@@ -5088,20 +5754,22 @@ pub fn flexibility(
     let (h, _) = rnatwine_core::solve::hessian::model_hessian(&mut model, pos);
     let spread = modes::thermal_spread(&h, pos)
         .map_err(|e| anyhow::anyhow!("the thermal spread's factorisation failed: {e:?}"))?;
-    let (found, _) = modes::lowest_modes(&h, modes::SPREAD_MODES)
-        .map_err(|e| anyhow::anyhow!("the mode search's factorisation failed: {e:?}"))?;
-    // The spread classed its own copy of these modes: the two searches must agree.
-    let same = found.len() == spread.modes.len()
-        && found
-            .iter()
-            .zip(&spread.modes)
-            .all(|(m, (l, _))| (m.lambda - l).abs() <= 1e-9 * l.abs().max(1.0));
-    if !same {
-        bail!("the modes found for the view are not the ones the thermal spread classed");
-    }
-    let kept = found.into_iter().zip(&spread.modes).filter(|(_, (_, how))| *how == '+');
-    let modes = kept.map(|(m, _)| m).collect();
-    Ok(Flexibility { spread, modes, secs: t0.elapsed().as_secs_f64() })
+    // A wider search than the spread's: an assembly's loose ends fill the lowest modes, and
+    // a design with many loose loops fills them with loop modes and unstable ones; widened
+    // until enough motions of the whole are found to draw, or the cap.
+    let rigid = modes::rigid_basis(pos);
+    let mut searched = crate::breathe::search_size(copies);
+    let modes = loop {
+        let (found, _) = modes::lowest_modes(&h, searched)
+            .map_err(|e| anyhow::anyhow!("the mode search's factorisation failed: {e:?}"))?;
+        let kept = found.into_iter().filter(|m| modes::mode_kind(m, &rigid) == '+').collect();
+        let modes = crate::breathe::collective(kept);
+        match crate::breathe::widened(searched) {
+            Some(k) if modes.len() < crate::breathe::MIXED_MAX => searched = k,
+            _ => break modes,
+        }
+    };
+    Ok(Flexibility { spread, modes, searched, secs: t0.elapsed().as_secs_f64() })
 }
 
 /// The PDB B-factor column's value that marks a nucleotide whose RMSF it does not hold: one

@@ -695,3 +695,52 @@ fn a_bulge_is_refused_at_a_fixed_motif_and_a_three_prime_end_takes_a_helical_ste
     assert!((dist(f[n - 1].x, f[n].x) - ideal_step_oxu()).abs() < 1e-9);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The library's 5HTA: four kissing loops, each between two hairpins of one row.
+fn five_hta() -> EditableDesign {
+    let dat = Path::new(env!("CARGO_MANIFEST_DIR")).join("../library/designs/5HTA/5HTA.dat");
+    EditableDesign::open(&dat).unwrap()
+}
+
+#[test]
+fn a_kissing_loop_slides_one_pair_along_its_helix_and_back() {
+    let mut d = five_hta();
+    let (seq, structure, n) = (d.sequence(), d.structure.clone(), d.n_nt());
+    // Nucleotide 137 opens loop 0_4's 5' half; its partner half is at 401.
+    let s = d.loop_stems(137).unwrap();
+    assert_eq!(d.loop_stems(401).unwrap(), LoopStems { here: s.there, there: s.here });
+    let slid = d.slide_loop(137, true).unwrap();
+    assert_eq!(d.n_nt(), n, "a pair added and a pair taken");
+    let at = usize::try_from(slid.map[137]).unwrap();
+    let after = d.loop_stems(at).unwrap();
+    assert_eq!((after.here.pairs, after.there.pairs), (s.here.pairs + 1, s.there.pairs - 1));
+    // The pair moved, bases and all: the sequence's make-up is the same.
+    let count = |q: &str, b: char| q.chars().filter(|&c| c == b).count();
+    for b in ['A', 'C', 'G', 'U'] {
+        assert_eq!(count(&d.sequence(), b), count(&seq, b));
+    }
+    // And back: the design as it was.
+    d.slide_loop(at, false).unwrap();
+    assert_eq!((d.sequence(), d.structure.clone()), (seq, structure));
+}
+
+#[test]
+fn a_loop_slides_no_closer_than_its_bound_and_only_a_loop_slides() {
+    let mut d = five_hta();
+    let mut at = 137;
+    let mut slides = 0;
+    let why = loop {
+        match d.slide_loop(at, true) {
+            Ok(s) => {
+                at = usize::try_from(s.map[at]).unwrap();
+                slides += 1;
+            }
+            Err(e) => break e.0,
+        }
+        assert!(slides < 40, "the bound holds");
+    };
+    assert!(why.contains("pairs from the crossover"), "{why}");
+    assert_eq!(d.loop_stems(at).unwrap().there.pairs, SLIDE_MIN_STEM_PAIRS);
+    // A stem pair is not a loop.
+    assert!(d.loop_stems(0).is_err());
+}
