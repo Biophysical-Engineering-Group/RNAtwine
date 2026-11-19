@@ -378,6 +378,9 @@ pub struct RnatwineApp {
     breath_held: usize,
     /// Where the loop handles were drawn last frame (loop key, centre), for the next click.
     handle_spots: Vec<(String, egui::Pos2)>,
+    /// For each of `handle_spots`, the first nucleotide of the half it marks (of the first
+    /// half, for a handle the two halves share): what a click on it selects in Edit.
+    handle_nts: Vec<u32>,
     /// Where the 3D view was drawn last frame, points.
     view_rect: egui::Rect,
     /// The nucleotide under the pointer, and its base where known.
@@ -708,6 +711,7 @@ impl RnatwineApp {
             breath_offsets: None,
             breath_held: 0,
             handle_spots: Vec::new(),
+            handle_nts: Vec::new(),
             view_rect: egui::Rect::NOTHING,
             hover: None,
             hover_base: None,
@@ -1938,6 +1942,21 @@ impl RnatwineApp {
         }
     }
 
+    /// A click on loop `key`'s handle, which marks the half whose first nucleotide is `nt`: it
+    /// pins the loop, or lets it go ([`Self::pin_loop`]). In Edit it selects `nt` and keeps the
+    /// loop pinned, so the panel offers the loop's slide.
+    fn click_handle(&mut self, key: &str, nt: Option<u32>) {
+        match nt.filter(|_| self.step == Step::Edit) {
+            Some(nt) => {
+                if self.loop_ui.focus.as_deref() != Some(key) {
+                    self.pin_loop(key);
+                }
+                self.select_nt(Some(nt), None);
+            }
+            None => self.pin_loop(key),
+        }
+    }
+
     /// Pin the loop `key` (its bubble stays up and its row is found in the loop table), or
     /// let it go if it is the pinned one.
     fn pin_loop(&mut self, key: &str) {
@@ -2600,14 +2619,19 @@ impl RnatwineApp {
     /// ones. Every loop in view when they are
     /// few; otherwise those with a reason to be marked ([`handles::Need`]); during a relax,
     /// the pinned one alone. A handle crowded by others is a dot. Copy 0's only, in an
-    /// assembly. Returns where the handles are, nearest first, for the next click.
-    fn paint_loop_keys(&self, ui: &egui::Ui, rect: egui::Rect) -> Vec<(String, egui::Pos2)> {
-        let Some(l) = &self.loaded else { return Vec::new() };
+    /// assembly. Returns where the handles are, nearest first, for the next click, and the
+    /// nucleotide each selects in Edit ([`Self::handle_nts`]).
+    fn paint_loop_keys(
+        &self,
+        ui: &egui::Ui,
+        rect: egui::Rect,
+    ) -> (Vec<(String, egui::Pos2)>, Vec<u32>) {
+        let Some(l) = &self.loaded else { return (Vec::new(), Vec::new()) };
         if self.loop_ui.hide_labels
             || self.representation == Representation::Atomistic
             || !self.view.show_relaxed
         {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
         let vp = self.camera.view_projection(rect.aspect_ratio(), l.scene.bounds.radius());
         // Where a point lands in the view, and its depth (0 at the near plane, 1 at the far).
@@ -2642,7 +2666,8 @@ impl RnatwineApp {
         let relaxed = self.relaxed_on_screen();
         // Each loop on screen: its key, what its handle says, its one or two spots with their
         // depths, and why it would be marked however many loops there are.
-        type Spot = (egui::Pos2, f32);
+        // Where on screen, its depth, and the first nucleotide of the half it marks.
+        type Spot = (egui::Pos2, f32, u32);
         let mut found: Vec<(&str, handles::State, Vec<Spot>, handles::Need)> = Vec::new();
         for u in &l.scene.kl_units {
             let (base, copy) = match u.key.split_once('#') {
@@ -2666,13 +2691,13 @@ impl RnatwineApp {
             if self.job.is_some() && !need.pinned {
                 continue;
             }
-            let (sa, sb) = (
-                centroid(&mut u.pairs.iter().map(|p| p.0)).and_then(to_screen),
-                centroid(&mut u.pairs.iter().map(|p| p.1)).and_then(to_screen),
-            );
-            let spots: Vec<Spot> = match (sa, sb) {
-                (Some((pa, za)), Some((pb, zb))) if pa.distance(pb) < handles::MERGE => {
-                    vec![(pa.lerp(pb, 0.5), 0.5 * (za + zb))]
+            let spot = |half: fn(&(u32, u32)) -> u32| -> Option<Spot> {
+                let (p, z) = centroid(&mut u.pairs.iter().map(half)).and_then(to_screen)?;
+                Some((p, z, u.pairs.iter().map(half).min()?))
+            };
+            let spots: Vec<Spot> = match (spot(|p| p.0), spot(|p| p.1)) {
+                (Some((pa, za, na)), Some((pb, zb, _))) if pa.distance(pb) < handles::MERGE => {
+                    vec![(pa.lerp(pb, 0.5), 0.5 * (za + zb), na)]
                 }
                 (pa, pb) => [pa, pb].into_iter().flatten().collect(),
             };
@@ -2704,6 +2729,7 @@ impl RnatwineApp {
         ordered.sort_by(|a, b| a.2 .1.total_cmp(&b.2 .1));
         let all: Vec<(String, egui::Pos2)> =
             ordered.iter().map(|(key, _, sp)| ((*key).to_string(), sp.0)).collect();
+        let nts: Vec<u32> = ordered.iter().map(|(_, _, sp)| sp.2).collect();
 
         // The loop with the bubble: the one under the pointer, else the pinned one.
         let pointer = ui.input(|i| i.pointer.hover_pos()).filter(|p| rect.contains(*p));
@@ -2734,7 +2760,7 @@ impl RnatwineApp {
         }
         if let Some((key, anchor)) = active {
             let Some((_, state, spots)) = shown.iter().find(|(k, ..)| *k == key) else {
-                return all;
+                return (all, nts);
             };
             let dots: Vec<egui::Pos2> = (0..l.scene.n_nt)
                 .filter_map(|i| at(i).and_then(to_screen))
@@ -2753,7 +2779,7 @@ impl RnatwineApp {
             let centre = handles::place(anchor, size, &occ, &arc, &others, rect);
             handles::bubble(&painter, anchor, centre, key, *state, pal);
         }
-        all
+        (all, nts)
     }
 
     /// Highlight a loop in the view (copy 0's, in an assembly).
@@ -5125,14 +5151,15 @@ impl eframe::App for RnatwineApp {
             // Picking on the CPU, against what is drawn: the front bead or bond, the twine's
             // own thickness, the front atom or stick (`nt_card::pick_at`). Far cheaper than
             // the GPU round-trip an ID-buffer readback would need.
-            // A click on a loop handle pins that loop; anywhere else it picks a nucleotide.
+            // A click on a loop handle pins that loop (in Edit, selects it); anywhere else it
+            // picks a nucleotide.
             let on_handle = response
                 .interact_pointer_pos()
                 .filter(|_| response.clicked())
                 .and_then(|pos| handles::under(&self.handle_spots, pos))
-                .map(|k| self.handle_spots[k].0.clone());
-            if let Some(key) = &on_handle {
-                self.pin_loop(key);
+                .map(|k| (self.handle_spots[k].0.clone(), self.handle_nts.get(k).copied()));
+            if let Some((key, nt)) = &on_handle {
+                self.click_handle(key, *nt);
             } else if response.clicked() {
                 if let Some(pos) = response.interact_pointer_pos() {
                     let hit = self.pick_at(pos, rect);
@@ -5171,7 +5198,7 @@ impl eframe::App for RnatwineApp {
                     upload,
                 },
             ));
-            self.handle_spots = self.paint_loop_keys(ui, rect);
+            (self.handle_spots, self.handle_nts) = self.paint_loop_keys(ui, rect);
             self.paint_view_label(ui, rect);
             self.paint_focus(ui, rect);
             self.nt_card(ui, rect);

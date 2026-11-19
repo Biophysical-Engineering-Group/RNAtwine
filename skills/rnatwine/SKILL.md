@@ -354,6 +354,7 @@ rnatwine adjust tile.dat --edit 407:+1 --out out/adj                   # +1 bp a
 rnatwine adjust tile.dat --edit 407:+2 --edit 120:-1 --relax --pdb out/adj.pdb --out out/adj
 rnatwine adjust tile.dat --edit 407:+1 --relax --quick --out out/adj   # fast, approximate relax after each edit
 rnatwine adjust tile.dat --edit 407:+1nt --out out/adj                  # an unpaired nucleotide after a paired one: a bulge
+rnatwine adjust tile.dat --edit 520:slide+ --relax --quick --out out/adj # slide the loop or motif at 520 one pair along its helix
 ```
 
 Stems and dovetails take ±base pairs, and linkers ±nucleotides. `NT:+Knt` at a paired
@@ -361,7 +362,10 @@ nucleotide inserts K unpaired ones after it (a bulge, native engine only). Each 
 position is in the numbering the edits before it left. The native engine (default) edits any
 design, imports included, and `--engine pyfurnace` edits the design's `.json` through the
 user's pyFuRNAce. Refused sites (kissing-loop halves, hairpin loops, locked motifs) come back
-with the reason. `--relax` relaxes from the shape carried across each edit, which can reach a
+with the reason. A loop or motif between two helices slides instead (native engine):
+`NT:slide+` moves one pair into its first helix (a kissing loop's own stem, an internal motif's
+outer helix) from the other, `NT:slide-` the reverse; the bases keep their strand lines and the
+shrinking helix keeps at least 2 pairs. `--relax` relaxes from the shape carried across each edit, which can reach a
 different minimum than relaxing the edited design from its drawing. `--quick` relaxes are a
 fast, approximate look. They can settle where a full relax would go elsewhere (most often
 after several pairs are added in one place) and can keep clashes. Label such numbers "quick",

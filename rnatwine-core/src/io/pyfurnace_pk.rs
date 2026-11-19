@@ -392,6 +392,19 @@ pub fn read_pseudoknots(txt_path: impl AsRef<Path>) -> Result<PseudoknotFile> {
     Ok(out)
 }
 
+/// The `Pseudoknots info:` dict literal alone (the line after that header), in file order,
+/// every range of each side kept.
+///
+/// # Errors
+/// No dict literal, unbalanced braces, or a malformed entry.
+pub fn parse_pk_line(line: &str) -> Result<Vec<(String, RawPkEntry)>> {
+    let path = Path::new("Pseudoknots info");
+    let open = line.find('{').ok_or_else(|| Error::pk(path, "the line is not a dict literal"))?;
+    let body = balanced_braces(&line[open..])
+        .ok_or_else(|| Error::pk(path, "unbalanced braces in the pseudoknot dict"))?;
+    parse_outer_dict(path, body)
+}
+
 /// Assert the KL's pairs run antiparallel (forward increasing, reverse decreasing). A
 /// parallel pairing must be rejected here, or it silently surfaces as a scrambled twist.
 pub fn check_antiparallel(kl: &KissingLoop) -> Result<()> {

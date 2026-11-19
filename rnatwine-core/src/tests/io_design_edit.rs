@@ -744,3 +744,177 @@ fn a_loop_slides_no_closer_than_its_bound_and_only_a_loop_slides() {
     // A stem pair is not a loop.
     assert!(d.loop_stems(0).is_err());
 }
+
+/// Two hairpins on one strand whose loops kiss: `ka` and `kb` stem pairs, loops of 8 with a
+/// 6-nt half each, the pseudoknot table pairing the halves and the structure line writing
+/// them as dots. Returns the `.dat` and the two halves.
+fn kissing_hairpins(dir: &Path, ka: usize, kb: usize) -> (PathBuf, (usize, usize), (usize, usize)) {
+    let (a, da) = hairpin(ka, 8);
+    let (b, db) = hairpin(kb, 8);
+    let beside = |f: &Frame| Frame { x: [f.x[0] + 4.0, f.x[1], f.x[2]], ..*f };
+    let frames: Vec<Frame> = a.iter().copied().chain(b.iter().map(beside)).collect();
+    let (ha, off) = ((ka + 1, ka + 6), 2 * ka + 8);
+    let hb = (off + kb + 1, off + kb + 6);
+    let pk = format!(
+        "{{'1': {{'ind_fwd': [({}, {})], 'ind_rev': [({}, {})], 'E': -8.0, 'dE': 1.0}}}}",
+        ha.0, ha.1, hb.0, hb.1
+    );
+    (write_fixture(dir, "kl", &frames, &format!("{da}{db}"), &pk), ha, hb)
+}
+
+/// A helix with a motif inside: 7 outer pairs, `.(.` and `.).` around one pair of its own,
+/// 6 inner pairs and a loop of 5, drawn as a 16-pair hairpin.
+fn motif_in_helix() -> (Vec<Frame>, String) {
+    let (frames, _) = hairpin(16, 5);
+    (frames, "(((((((.(.((((((.....)))))).).)))))))".to_string())
+}
+
+/// The bases read 5' to 3' along the two strand lines of a motif's helix, its closing pairs
+/// left out: each line runs toward the motif on one flank and away from it on the other.
+fn lines(d: &EditableDesign, m: &Motif) -> [String; 2] {
+    let b: Vec<char> = d.sequence().chars().collect();
+    let pair = |f: &Flank, t: usize| {
+        if f.outside {
+            (f.closing.0 - t, f.closing.1 + t)
+        } else {
+            (f.closing.0 + t, f.closing.1 - t)
+        }
+    };
+    let toward = |f: &Flank| -> String {
+        (1..f.pairs)
+            .rev()
+            .map(|t| pair(f, t))
+            .map(|(l, h)| b[if f.outside { l } else { h }])
+            .collect()
+    };
+    let away = |f: &Flank| -> String {
+        (1..f.pairs).map(|t| pair(f, t)).map(|(l, h)| b[if f.outside { h } else { l }]).collect()
+    };
+    let [f, g] = &m.flanks;
+    [format!("{}{}", toward(f), away(g)), format!("{}{}", toward(g), away(f))]
+}
+
+#[test]
+fn a_kissing_loop_is_found_from_the_pseudoknot_table_when_the_structure_line_has_dots() {
+    let dir = scratch("kl_dots");
+    let (dat, ha, hb) = kissing_hairpins(&dir, 6, 5);
+    let d = EditableDesign::open(&dat).unwrap();
+    assert!(pseudoknot_partners(&d.structure).iter().all(Option::is_none), "no brackets");
+    // Any nucleotide of the loop, in the half or beside it.
+    for nt in [ha.0 - 1, ha.0, ha.1 + 1] {
+        let m = d.motif(nt).unwrap();
+        assert_eq!((m.kind, m.crossed), (MotifKind::KissingLoop, true));
+        assert_eq!(m.nts, (ha.0 - 1..=ha.1 + 1).collect::<Vec<_>>());
+        assert_eq!((m.flanks[0].closing, m.flanks[0].pairs, m.flanks[1].pairs), ((5, 14), 6, 5));
+    }
+    let m = d.motif(hb.1).unwrap();
+    assert_eq!((m.flanks[0].pairs, m.flanks[1].pairs), (5, 6), "seen from the partner");
+    assert_eq!(d.loop_stems(hb.0).unwrap().there, d.loop_stems(ha.0).unwrap().here);
+}
+
+#[test]
+fn a_kissing_loop_slide_keeps_each_base_on_its_strand_line_and_slides_back_to_the_same_files() {
+    let dir = scratch("kl_slide");
+    let (dat, ha, _) = kissing_hairpins(&dir, 6, 5);
+    let original = EditableDesign::open(&dat).unwrap();
+    let w0 = dir.join("w0");
+    original.write(&w0, "kl").unwrap();
+    let mut d = original.clone();
+    let m0 = d.motif(ha.0).unwrap();
+    let s = d.slide_loop(ha.0, true).unwrap();
+    assert_eq!(d.n_nt(), original.n_nt(), "a pair added and a pair taken");
+    let at = usize::try_from(s.map[ha.0]).unwrap();
+    let m1 = d.motif(at).unwrap();
+    assert_eq!((m1.flanks[0].pairs, m1.flanks[1].pairs), (7, 4));
+    assert_eq!(lines(&d, &m1), lines(&original, &m0), "every base on its line, in order");
+    // The pair next to the partner's closing pair now sits next to this loop's, crossed:
+    // its 3'-strand base on this stem's 5' strand.
+    let (x, y) = (
+        m0.flanks[1].next.unwrap(),
+        partners(&original.structure)[m0.flanks[1].next.unwrap()].unwrap(),
+    );
+    let new = m1.flanks[0].next.unwrap();
+    let q = partners(&d.structure)[new].unwrap();
+    let (ob, nb) = (original.bases.clone(), d.bases.clone());
+    assert_eq!((nb[new], nb[q]), (ob[y], ob[x]));
+    // And back: every file as the design wrote it.
+    d.slide_loop(at, false).unwrap();
+    let w = dir.join("w");
+    d.write(&w, "kl").unwrap();
+    for f in ["kl.dat", "kl.top", "kl.txt", "kl_forces.txt"] {
+        assert_eq!(read(&w, f), read(&w0, f), "{f} after a slide and its reverse");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_locked_motif_inside_a_helix_slides_either_way_and_back_to_the_same_files() {
+    let dir = scratch("motif_slide");
+    let (frames, db) = motif_in_helix();
+    let dat = write_fixture(&dir, "mh", &frames, &db, "{}");
+    std::fs::write(
+        dir.join("mh.locks.toml"),
+        "# header\n[[lock]]\nsites = [7, 8, 9, 27, 28, 29]\nreason = \"a motif\"\n",
+    )
+    .unwrap();
+    let original = EditableDesign::open(&dat).unwrap();
+    // Any nucleotide of the lock, paired or not, is the one motif, with its pair inside.
+    for nt in [7, 8, 28, 29] {
+        let m = original.motif(nt).unwrap();
+        assert_eq!((m.kind, m.crossed), (MotifKind::Internal, false));
+        assert_eq!(m.nts, vec![7, 8, 9, 27, 28, 29]);
+        let f = &m.flanks;
+        assert_eq!((f[0].closing, f[0].pairs, f[1].closing, f[1].pairs), ((6, 30), 7, (10, 26), 6));
+    }
+    let w0 = dir.join("w0");
+    original.write(&w0, "mh").unwrap();
+    for grow_outer in [true, false] {
+        let mut d = original.clone();
+        let m0 = d.motif(8).unwrap();
+        let s = d.slide_loop(8, grow_outer).unwrap();
+        let at = usize::try_from(s.map[8]).unwrap();
+        let m1 = d.motif(at).unwrap();
+        let want = if grow_outer { (8, 5) } else { (6, 7) };
+        assert_eq!((m1.flanks[0].pairs, m1.flanks[1].pairs), want);
+        assert_eq!(m1.nts.len(), 6, "the lock moved whole");
+        assert_eq!(lines(&d, &m1), lines(&original, &m0), "every base on its line, in order");
+        d.slide_loop(at, !grow_outer).unwrap();
+        let w = dir.join(format!("w_{grow_outer}"));
+        d.write(&w, "mh").unwrap();
+        for f in ["mh.dat", "mh.top", "mh.txt", "mh_forces.txt", "mh.locks.toml"] {
+            assert_eq!(read(&w, f), read(&w0, f), "{f}: outer grown {grow_outer}, and back");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_slide_stops_at_its_bound_and_is_refused_at_a_cap_a_junction_a_pair_and_a_strand_end() {
+    let dir = scratch("slide_refused");
+    // The bound: the inner helix keeps SLIDE_MIN_STEM_PAIRS, and a refused slide changes nothing.
+    let (frames, db) = motif_in_helix();
+    let mut d = EditableDesign::open(&write_fixture(&dir, "mh", &frames, &db, "{}")).unwrap();
+    let mut at = 9;
+    let why = loop {
+        match d.slide_loop(at, true) {
+            Ok(s) => at = usize::try_from(s.map[at]).unwrap(),
+            Err(e) => break e.0,
+        }
+    };
+    assert!(why.contains("the inner helix has 2 pair(s)"), "{why}");
+    assert_eq!(d.motif(at).unwrap().flanks[1].pairs, SLIDE_MIN_STEM_PAIRS);
+    let kept = (d.sequence(), d.structure.clone(), d.frames());
+    assert!(d.slide_loop(at, true).is_err());
+    assert_eq!((d.sequence(), d.structure.clone(), d.frames()), kept);
+    let refused = |db: &str, nt: usize| {
+        let frames = helix_from(start(), db.chars().filter(|&c| c != '&').count());
+        let e = EditableDesign::open(&write_fixture(&dir, "r", &frames, db, "{}")).unwrap();
+        e.motif(nt).unwrap_err().0
+    };
+    assert!(refused("((((....))))", 5).starts_with("a cap"));
+    assert!(refused("(((((....)))...(((....))).))", 13).starts_with("a junction of 3 helices"));
+    assert!(refused("((((....))))", 1).starts_with("a helix pair"));
+    assert!(refused("((((..&..((((....))))..))))", 5).starts_with("a strand end"));
+    assert!(refused("((((....))))..", 12).starts_with("the exterior loop"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

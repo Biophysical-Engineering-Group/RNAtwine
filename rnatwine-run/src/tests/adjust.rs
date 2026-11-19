@@ -386,7 +386,7 @@ fn a_slid_loop_saves_and_replays_through_pyfurnace_when_one_is_named() {
     let work = d.join("work");
     std::fs::create_dir_all(&work).unwrap();
     let (mut e, _) = Editor::open_native(&files, &work, "5HTA").unwrap();
-    assert_eq!(e.describe(137).unwrap().slide.map(|s| s[0] > 0), Some(true));
+    assert_eq!(e.describe(137).unwrap().slide.map(|s| s.flanks[0].1 > 0), Some(true));
     let slid = e.slide(137, true).unwrap();
     assert!(slid.line().contains("slid 1 bp"), "{}", slid.line());
     let out = d.join("saved");
@@ -396,5 +396,36 @@ fn a_slid_loop_saves_and_replays_through_pyfurnace_when_one_is_named() {
     let saved = DesignFiles::discover(&out.join("5HTA_slid.dat")).unwrap();
     assert!(out.join("5HTA_slid.json").is_file());
     assert_eq!(saved.sequence().len(), 544);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A motif inside a helix is offered its slide with both helices named; the slide is one edit
+/// to undo. A helix pair is offered none, and a cap says why it has none.
+#[test]
+fn a_motif_is_offered_its_slide_which_is_one_edit_to_undo() {
+    let fx = rnatwine_fixture::labelled("adjust-slide", "closed");
+    let d = scratch("slide");
+    let (mut e, n) =
+        Editor::open_native(&DesignFiles::discover(&fx.dat).unwrap(), &d, "fixture").unwrap();
+    let (nt, turn) = (fx.first_range().0, fx.first_range().1 + 9);
+    let s = e.describe(nt).unwrap().slide.expect("a slide");
+    assert!(!s.kissing);
+    let named = |k: &str, p: usize| (k.to_string(), p);
+    assert_eq!(s.flanks, [named("the outer helix", 8), named("the inner helix", 8)]);
+    assert_eq!(s.blocked, [None, None]);
+    let pair = e.describe(0).unwrap();
+    assert!(pair.slide.is_none() && pair.no_slide.is_none());
+    let cap = e.describe(turn).unwrap();
+    assert!(cap.no_slide.as_deref().is_some_and(|w| w.starts_with("a cap")), "{cap:?}");
+    let ed = e.slide(nt, true).unwrap();
+    assert_eq!(ed.n_nt, n);
+    assert_eq!(
+        ed.line(),
+        "the outer helix 8 -> 9 bp; the inner helix 8 -> 7 bp: the motif slid 1 bp"
+    );
+    let after = e.describe(ed.nt_after.unwrap()).unwrap().slide.unwrap();
+    assert_eq!((after.flanks[0].1, after.flanks[1].1), (9, 7));
+    assert_eq!(e.undo().unwrap(), (n, 0));
+    assert_eq!(e.describe(nt).unwrap().slide.unwrap().flanks[0].1, 8);
     let _ = std::fs::remove_dir_all(&d);
 }

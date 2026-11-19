@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 use egui::epaint::{ClippedPrimitive, ImageData, ImageDelta, Primitive, Vertex};
 use egui::{Color32, TextureId, ThemePreference};
 
@@ -524,6 +524,65 @@ pub fn pages(library: &Path, design: &str, out: &Path, size: [f32; 2], ppp: f32)
     }
     compare_runs(&mut s, out)?;
     s.ctx.set_theme(ThemePreference::Dark);
+    Ok(())
+}
+
+/// The Edit step on `design` (opened from `library`) with an editing session started: one
+/// picture with each nucleotide of `nts` selected, then one after a click on each loop
+/// handle keyed in `handles`, into `out`.
+///
+/// # Errors
+/// When the design does not open or a picture cannot be written.
+pub fn edit(
+    library: &Path,
+    design: &str,
+    out: &Path,
+    size: [f32; 2],
+    ppp: f32,
+    nts: &[u32],
+    handles: &[String],
+) -> Result<()> {
+    let mut s = Shell::new(size, ppp);
+    s.app.scan_folder(library, false);
+    s.app.adopt_from_browser(design);
+    s.settle();
+    ensure!(s.app.loaded.is_some(), "{design} did not open: {}", s.app.status);
+    s.app.step = Step::Edit;
+    s.settle();
+    let f = s.app.files.clone().context("no design open")?;
+    s.app.adjust_begin(rnatwine_run::adjust::Engine::Native, None, f);
+    s.settle();
+    let say = |s: &Shell, what: &str| match &s.app.adjust.cell {
+        Some(c) => println!("{what}: nt {}, slide {:?}, no slide {:?}", c.nt, c.slide, c.no_slide),
+        None => println!("{what}: nothing described ({:?})", s.app.adjust.error),
+    };
+    for &nt in nts {
+        s.app.select_nt(Some(nt), None);
+        s.settle();
+        say(&s, &format!("nt {nt}"));
+        s.shot(&out.join(format!("edit_nt{nt}.png")))?;
+    }
+    for key in handles {
+        s.app.select_nt(None, None);
+        s.settle();
+        let Some(k) = s.app.handle_spots.iter().position(|x| &x.0 == key) else {
+            println!("handle {key}: not on screen");
+            continue;
+        };
+        let at = s.app.handle_spots[k].1;
+        s.events.push(egui::Event::PointerMoved(at));
+        s.frame();
+        for pressed in [true, false] {
+            let button = egui::PointerButton::Primary;
+            let modifiers = egui::Modifiers::default();
+            s.events.push(egui::Event::PointerButton { pos: at, button, pressed, modifiers });
+            s.frame();
+        }
+        s.events.push(egui::Event::PointerGone);
+        s.settle();
+        say(&s, &format!("handle {key} clicked (selected {:?})", s.app.selection));
+        s.shot(&out.join(format!("edit_handle_{key}.png")))?;
+    }
     Ok(())
 }
 

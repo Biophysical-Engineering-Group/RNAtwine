@@ -6,6 +6,21 @@ CI and publishes the wheels (`.github/workflows/`).
 
 ## Unreleased
 
+- **Slide a loop or motif along its helix in Edit.** Any loop or motif between two helices
+  slides: a kissing loop between its two hairpin stems (its partner read from the pseudoknot
+  table, so loops written as dots in the structure line slide too), and an internal loop,
+  bulge, alpha kissing-loop bulge or locked motif between its outer and inner helix. The two
+  buttons move one pair across it, the closing pairs travelling with the motif; at the bound
+  (2 pairs) a button is grayed with the reason, and caps, junctions, the exterior loop and
+  strand ends say why nothing slides. In Edit a click on a loop's handle selects that loop.
+  `rnatwine adjust --edit NT:slide+` / `NT:slide-`. A slide and its reverse give a pyFuRNAce
+  design's files back byte for byte.
+- Fixed: a kissing-loop slide put the moved pair's bases on the wrong strands. Across a kissing
+  loop one stem's 5' strand continues on the other's 3' strand; the moved pair now crosses
+  strands, so every base keeps its strand line.
+- Fixed: Finder's list view showed the generic app icon. The 16 and 32 px icon entries are now
+  the classic RGB-and-mask kind (`is32`/`il32`, `s8mk`/`l8mk`); PNG in those slots is not read.
+
 - **Lighting is in the Camera window, as a lamp dial** (`lamp.rs`), no longer in View options.
   An ivory ball lit as the model is, in the thermal-motion knob's bakelite, with a brass lamp
   to drag: the angle round the dial sets where the light comes from, the distance in from the

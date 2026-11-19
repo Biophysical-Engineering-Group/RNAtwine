@@ -16,7 +16,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use anyhow::{anyhow, bail, Context, Result};
 use rnatwine_core::geom::{Positions, Vec3};
-use rnatwine_core::io::design_edit::{EditableDesign, SiteKind};
+use rnatwine_core::io::design_edit::{EditableDesign, Motif, MotifKind, SiteKind};
 use rnatwine_core::linalg::add;
 use rnatwine_core::model::junction_state::JunctionPivot;
 use serde::Deserialize;
@@ -246,10 +246,36 @@ pub struct Cell {
     pub signed_length: Option<i64>,
     /// For a stem or dovetail, the helix between the crossovers either side.
     pub helix: Option<Helix>,
-    /// In a kissing loop that can slide along its helix: the pairs of its own hairpin stem and
-    /// of its partner's ([`Editor::slide`]).
+    /// In a loop or motif that slides along its helix: the two helices flanking it
+    /// ([`Editor::slide`]).
     #[serde(default)]
-    pub slide: Option<[usize; 2]>,
+    pub slide: Option<Slide>,
+    /// Why nothing slides here, for a nucleotide that is not a helix pair.
+    #[serde(default)]
+    pub no_slide: Option<String>,
+}
+
+/// A slide offered at a nucleotide ([`Editor::slide`]).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Slide {
+    /// A kissing loop between its own stem and its partner's, else a motif between an outer
+    /// helix and an inner one.
+    pub kissing: bool,
+    /// The two helices, the one `grow_first` grows first: name and pairs.
+    pub flanks: [(String, usize); 2],
+    /// Why the slide growing the first helix, or the second, cannot be made.
+    pub blocked: [Option<String>; 2],
+}
+
+impl Slide {
+    #[must_use]
+    pub fn of(m: &Motif) -> Self {
+        Self {
+            kissing: m.kind == MotifKind::KissingLoop,
+            flanks: [0, 1].map(|k| (m.flank_name(k).to_string(), m.flanks[k].pairs)),
+            blocked: [m.blocked(true), m.blocked(false)],
+        }
+    }
 }
 
 impl Cell {
@@ -629,18 +655,19 @@ impl Editor {
         }
     }
 
-    /// Slide the kissing loop holding `nt` one pair along its helix: its own stem grows and its
-    /// partner's shrinks (`grow_here`), or the other way, as one edit to undo
-    /// ([`rnatwine_core::io::design_edit::EditableDesign::slide_loop`]).
+    /// Slide the loop or motif holding `nt` one pair along its helix, as one edit to undo
+    /// ([`rnatwine_core::io::design_edit::EditableDesign::slide_loop`]): with `grow_first` the
+    /// first flanking helix grows and the second shrinks (a kissing loop's own stem and its
+    /// partner's; an internal motif's outer helix and inner one), else the other way.
     ///
     /// # Errors
-    /// Not a loop that slides, the bound reached, or the pyFuRNAce engine.
-    pub fn slide(&mut self, nt: usize, grow_here: bool) -> Result<Edited> {
+    /// Not a loop or motif that slides, the bound reached, or the pyFuRNAce engine.
+    pub fn slide(&mut self, nt: usize, grow_first: bool) -> Result<Edited> {
         match self {
             Self::Pyfurnace(_) => {
                 bail!("the pyFuRNAce engine does not slide loops; switch Edits by to RNAtwine")
             }
-            Self::Native(e) => e.slide(nt, grow_here),
+            Self::Native(e) => e.slide(nt, grow_first),
         }
     }
 
@@ -694,6 +721,7 @@ impl NativeEditor {
             }
             SiteKind::Fixed(why) => (None, why.clone(), None, None, "fixed"),
         };
+        let motif = self.design.motif(nt);
         Ok(Cell {
             nt,
             row,
@@ -707,37 +735,40 @@ impl NativeEditor {
             length,
             signed_length: None,
             helix,
-            slide: self.design.loop_stems(nt).ok().map(|s| [s.here.pairs, s.there.pairs]),
+            slide: motif.as_ref().ok().map(Slide::of),
+            no_slide: motif.err().filter(|_| what != "helix").map(|e| e.0),
         })
     }
 
-    fn slide(&mut self, nt: usize, grow_here: bool) -> Result<Edited> {
+    fn slide(&mut self, nt: usize, grow_first: bool) -> Result<Edited> {
         let snapshot = (self.design.clone(), self.log.clone());
-        let s = self.design.slide_loop(nt, grow_here).map_err(|e| anyhow!("{e}"))?;
+        let s = self.design.slide_loop(nt, grow_first).map_err(|e| anyhow!("{e}"))?;
         self.design.write(&self.out, &self.name)?;
         self.undo.push(snapshot);
         // Two ordinary edits, so a save replays them through pyFuRNAce.
         self.log.push(serde_json::json!({ "nt": s.added_at, "delta": 1, "bases": s.bases }));
         self.log.push(serde_json::json!({ "nt": s.removed_at, "delta": -1, "bases": null }));
-        let (here, there) = (s.stems.here.pairs, s.stems.there.pairs);
-        let (here_after, there_after) =
-            if grow_here { (here + 1, there - 1) } else { (here - 1, there + 1) };
+        let (first, second) = (s.motif.flanks[0].pairs, s.motif.flanks[1].pairs);
+        let (first_after, second_after) =
+            if grow_first { (first + 1, second - 1) } else { (first - 1, second + 1) };
+        let what = if s.motif.kind == MotifKind::KissingLoop { "loop" } else { "motif" };
         Ok(Edited {
             row: None,
             col: None,
-            motif: "this loop's stem".into(),
+            motif: s.motif.flank_name(0).into(),
             kind: "pair".into(),
             applied: 1,
             stopped: None,
             nt_after: s.map.get(nt).and_then(|&m| usize::try_from(m).ok()),
             map: s.map,
-            length_before: here,
-            length_after: Some(here_after),
+            length_before: first,
+            length_after: Some(first_after),
             helix: None,
             n_nt: self.design.n_nt(),
             undo_depth: self.undo.len(),
             note: Some(format!(
-                "the partner loop's stem {there} -> {there_after} bp: the loop slid 1 bp"
+                "{} {second} -> {second_after} bp: the {what} slid 1 bp",
+                s.motif.flank_name(1)
             )),
         })
     }

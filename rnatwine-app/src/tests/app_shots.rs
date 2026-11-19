@@ -423,3 +423,38 @@ fn the_view_windows_open_one_at_a_time_over_the_view_clear_of_the_rail() {
     s.app.open_view_window(ViewWindow::Camera);
     assert!(!s.app.view_options && !s.app.camera_dialog, "a second click closes it");
 }
+
+/// A loop's handle: outside Edit a click pins the loop and a second lets it go, selecting
+/// nothing; in Edit a click selects the first nucleotide of the half it marks, for its slide,
+/// and keeps the loop pinned.
+#[test]
+fn a_handle_click_in_edit_selects_its_loop_half_and_elsewhere_pins_the_loop() {
+    let fx = rnatwine_fixture::labelled("app-shell-handle", "closed");
+    let mut s = Shell::new([1100.0, 700.0], 1.0);
+    s.app.adopt(&fx.dat);
+    s.settle();
+    let spot =
+        |s: &Shell| (s.app.handle_spots[0].0.clone(), s.app.handle_spots[0].1, s.app.handle_nts[0]);
+    assert!(!s.app.handle_spots.is_empty(), "the fixture's loops have handles");
+    let (key, at, nt) = spot(&s);
+    click(&mut s, at);
+    assert_eq!((s.app.loop_ui.focus.as_deref(), s.app.selection), (Some(key.as_str()), None));
+    click(&mut s, at);
+    assert_eq!(s.app.loop_ui.focus, None, "a second click lets it go");
+
+    s.app.step = Step::Edit;
+    s.settle();
+    let (key, at, nt_edit) = spot(&s);
+    assert_eq!(nt_edit, nt);
+    let half = fx.ranges.iter().any(|&((a, b), (c, d))| {
+        (a..=b).contains(&(nt as usize)) || (c..=d).contains(&(nt as usize))
+    });
+    assert!(half, "nt {nt} is in a declared half: {:?}", fx.ranges);
+    for _ in 0..2 {
+        click(&mut s, at);
+        assert_eq!(
+            (s.app.loop_ui.focus.as_deref(), s.app.selection),
+            (Some(key.as_str()), Some(nt))
+        );
+    }
+}

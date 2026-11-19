@@ -152,7 +152,7 @@ from the drawing, flexibility, and 5′ to 3′. Strain, bend and kissing-loop r
 | Open | **Library** (the repository's `library/designs/`, found above the executable or working directory), **Folder**, **Open...** (one file of any kind it reads, opened as what it is, with the kinds listed under it; below), the registry picker when `RNATWINE_DESIGNS` is set, and the open folder's designs as cards (size, kissing loops, saved setups), found by typing part of a name. A design that cannot be built says why and does not open |
 | Build | first the design's saved setups as cards, each with what it builds and a badge when it carries settings that are not the adopted ones (`setups::describe`, read from the setup's own config), then what to set up: the tile alone, copies (dimer, ring, chain), or a tube or sheet. Then the setup: loop roles, copies and topology or the lattice (below). Dendrimer growth is not offered (`rnatwine grow` has it). The design's files and its KL template are folded at the foot. **Relax** is pinned under the page |
 | Inspect | **This run**: metrics and the kissing-loop table; for a lattice the interior score (`analysis::lattice_score`). **Runs**: this session's runs, those not saved marked, with the opt-in comparison. **Compare**: the relaxed model against a structure, a density map or another run (below) |
-| Edit | stem, dovetail and linker length edits at the selected nucleotide, each relaxed from the shape on screen (below) |
+| Edit | stem, dovetail and linker length edits, and loop and motif slides, at the selected nucleotide, each relaxed from the shape on screen (below) |
 | Export | for an imported design, **Write pyFuRNAce .json** ([pdb_import.md](pdb_import.md)); **Runs**: every run of the session with its energy, termination and whether it is saved and on screen, each with **View** and **Save...**, and **Save all unsaved...**; **Structures of run #n**, the run on screen: write relaxed `.dat`, **Write relaxed pyFuRNAce .json**, export the full-atom PDB (below); **Export image (.png)** and **Write twine model (.glb)** |
 
 **About** (`about.rs`) shows the logo and says what RNAtwine is, gives the model in three paragraphs and its
@@ -413,7 +413,8 @@ every nucleotide on screen (`handles::route`, on an occupancy grid of the projec
 structure); when none is clear it is the one crossing least. The bubble takes the place round
 its dot that covers the least of the structure, the arc and the other handles. A click on a
 handle pins its loop, which also finds its row in the loop table, and a second click lets it
-go; a click elsewhere picks a nucleotide as before. Handles follow the structure as drawn,
+go; in Edit it selects the first nucleotide of the half it marks instead, for the loop's slide,
+and the loop stays pinned. A click elsewhere picks a nucleotide as before. Handles follow the structure as drawn,
 the idle motion included. They are painted from the farthest to the nearest (by projected
 depth), so a nearer handle lies over a farther one as the view turns, and the pointer is on
 the front one of those covering it (`handles::under`). Which loops get handles (`handles::marked`): every loop in view while there are at most
@@ -645,18 +646,38 @@ relax shows whether it relaxes well. Kissing-loop halves, alpha kissing-loop bul
 loops, locked motifs, and every fixed motif a pyFuRNAce `.json` declares (tetraloops,
 aptamers...) are fixed in length.
 
-**Sliding a kissing loop.** With a nucleotide of a kissing loop selected (either half, any
-nucleotide of its hairpin loop), the card gives the pairs of the loop's own hairpin stem and of
-its partner's, and **Slide: +1 bp here** / **Slide: -1 bp here** move one pair from one stem to
-the other (`EditableDesign::slide_loop`, `adjust::Editor::slide`): the loop moves 1 bp along its
-coaxial helix, the helix between the crossovers keeps its length, and the pair moved keeps its
-bases, so the sequence's make-up is unchanged and sliding back gives the design back exactly.
-The pair moved is the one next to each loop's closing pair, so each loop keeps its closing pair.
-The loop does not jump a crossover: the stem it slides into keeps at least
-`SLIDE_MIN_STEM_PAIRS` (2) pairs, and the button that would go past that is grayed. A slide is
-one edit to undo, logged as the two length edits it is made of, so a saved design replays
-through pyFuRNAce into its `.json`. A loop that joins copies has its partner in another copy and
-does not slide; the pyFuRNAce engine does not slide loops.
+**Sliding a loop or motif.** A loop or motif between two helices slides along them: one pair
+moves across it from one helix to the other (`EditableDesign::motif` and `slide_loop`,
+`adjust::Editor::slide`). With any of its nucleotides selected, the card names the two helices
+and their pairs, and two buttons move the pair either way.
+
+- **A kissing loop**: a hairpin loop and the hairpin loop the pseudoknot table pairs it with,
+  whether the structure line writes the pairs as brackets or as dots. The helices are the two
+  hairpins' stems: **+1 bp here, -1 bp partner** and **-1 bp here, +1 bp partner**. In Edit, a
+  click on a loop's handle selects the first nucleotide of the half it marks (of the first
+  half, for a handle the halves share), so the card offers that loop's slide; the loop stays
+  pinned.
+- **A motif inside a helix**: an internal loop or bulge, an alpha kissing-loop bulge, a locked
+  motif or any fixed group, pairs of its own included, with one helix outside it and one
+  inside: **+1 bp outer, -1 bp inner** and **-1 bp outer, +1 bp inner**. The motif is the
+  selected nucleotide's loop with every fixed group (a lock; nucleotides joined by steps and
+  pairs that share a fixed reason), pair and loop it touches, so each of its nucleotides gives
+  the same motif.
+
+The pair moved is the one next to the shrinking helix's closing pair. It goes next to the
+growing helix's closing pair, so the motif keeps its closing pairs and the helix its length.
+It keeps its bases and its traps, each base on its strand line of the continuous helix: a line
+runs toward the motif on one helix and away from it on the other. Across a nested motif the two
+5' strands are one line. Across a kissing loop the two hairpins face each other, so one stem's
+5' strand continues on the other's 3' strand, and the moved pair crosses strands. Sliding back
+gives the design's files back byte for byte. The helix that shrinks keeps at least
+`SLIDE_MIN_STEM_PAIRS` (2) pairs; the button that would go past that is grayed, with the reason
+under it. A slide is one edit to undo, logged as the two length edits it is made of, so a saved
+design replays through pyFuRNAce into its `.json`. A loop that joins copies slides in the tile,
+and every copy with it. Nothing slides at a cap (a hairpin loop that kisses no other: one
+helix), a junction of three or more helices, the exterior loop, a motif with a strand end in it,
+or a hairpin loop whose partner is not a hairpin loop; the card says which. `rnatwine adjust
+--edit NT:slide+` (or `slide-`) scripts a slide. The pyFuRNAce engine does not slide.
 
 **Two engines.** The app edits with RNAtwine's own engine. `rnatwine adjust --engine` has
 both:

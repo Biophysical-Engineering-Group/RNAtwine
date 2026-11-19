@@ -174,8 +174,11 @@ enum Command {
         /// An edit, `NT:DELTA`: at nucleotide NT (0-based, `.top` order), add (+) or remove
         /// (-) DELTA base pairs in a stem or dovetail, or unpaired nucleotides in a linker.
         /// `NT:+1nt` at a paired nucleotide adds an unpaired one after it instead (a bulge,
-        /// native engine only); `bp` or `nt` may follow any DELTA. Repeatable; applied in
-        /// order, each NT in the numbering the edits before it left.
+        /// native engine only); `bp` or `nt` may follow any DELTA. `NT:slide+` slides the
+        /// loop or motif holding NT one pair along its helix (native engine only): +1 bp to
+        /// its first flanking helix (a kissing loop's own stem, an internal motif's outer
+        /// helix), -1 bp to the other; `NT:slide-` the reverse. Repeatable; applied in order,
+        /// each NT in the numbering the edits before it left.
         #[arg(long = "edit", value_name = "NT:DELTA", required = true)]
         edits: Vec<String>,
         /// Bases for what is added: a pair with the clicked strand's base first (`GC`), or a
@@ -2362,6 +2365,36 @@ fn relax_line(s: &Solved) -> String {
     )
 }
 
+/// One `--edit` of `adjust`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EditStep {
+    /// `NT:DELTA`, with `unpaired` for `NT:DELTAnt` (a bulge at a paired nucleotide).
+    Length { delta: i64, unpaired: bool },
+    /// `NT:slide+` (`grow_first`) or `NT:slide-`.
+    Slide { grow_first: bool },
+}
+
+/// `NT:DELTA`, `NT:DELTAbp`, `NT:DELTAnt`, `NT:slide+` or `NT:slide-`.
+fn parse_edit(e: &str) -> Result<(usize, EditStep)> {
+    let (nt, d) = e.split_once(':').with_context(|| format!("--edit {e:?}: not NT:DELTA"))?;
+    let nt: usize = nt.trim().parse().with_context(|| format!("--edit {e:?}: NT"))?;
+    let d = d.trim();
+    if let Some(way) = d.strip_prefix("slide") {
+        return match way {
+            "+" => Ok((nt, EditStep::Slide { grow_first: true })),
+            "-" => Ok((nt, EditStep::Slide { grow_first: false })),
+            _ => bail!("--edit {e:?}: a slide is NT:slide+ or NT:slide-"),
+        };
+    }
+    let (d, unpaired) = match (d.strip_suffix("nt"), d.strip_suffix("bp")) {
+        (Some(x), _) => (x, true),
+        (None, Some(x)) => (x, false),
+        (None, None) => (d, false),
+    };
+    let delta: i64 = d.trim().parse().with_context(|| format!("--edit {e:?}: DELTA"))?;
+    Ok((nt, EditStep::Length { delta, unpaired }))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn adjust_cmd(
     design: &Path,
@@ -2389,22 +2422,8 @@ fn adjust_cmd(
     if here.as_deref() == Some(out.canonicalize()?.as_path()) {
         bail!("--out is the design's own folder; the edited design must go elsewhere");
     }
-    let steps: Vec<(usize, i64, bool)> = edits
-        .iter()
-        .map(|e| {
-            let (nt, d) =
-                e.split_once(':').with_context(|| format!("--edit {e:?}: not NT:DELTA"))?;
-            let d = d.trim();
-            let (d, unpaired) = match (d.strip_suffix("nt"), d.strip_suffix("bp")) {
-                (Some(x), _) => (x, true),
-                (None, Some(x)) => (x, false),
-                (None, None) => (d, false),
-            };
-            let nt: usize = nt.trim().parse().with_context(|| format!("--edit {e:?}: NT"))?;
-            let d: i64 = d.trim().parse().with_context(|| format!("--edit {e:?}: DELTA"))?;
-            Ok((nt, d, unpaired))
-        })
-        .collect::<Result<_>>()?;
+    let steps: Vec<(usize, EditStep)> =
+        edits.iter().map(|e| parse_edit(e)).collect::<Result<_>>()?;
     let mut flags = load_flags(config, set)?;
     flags.quick_start |= quick;
     if relax && load_assembly(config)?.is_some() {
@@ -2446,9 +2465,19 @@ fn adjust_cmd(
         println!("relaxed           {}", relax_line(&s));
         current = Some(s);
     }
-    for (k, &(nt, delta, unpaired)) in steps.iter().enumerate() {
-        let e = w.edit_as(nt, delta, bases, unpaired)?;
-        let what = format!("{nt}:{delta:+}{}", if unpaired { "nt" } else { "" });
+    for (k, &(nt, step)) in steps.iter().enumerate() {
+        let e = match step {
+            EditStep::Length { delta, unpaired } => w.edit_as(nt, delta, bases, unpaired)?,
+            EditStep::Slide { grow_first } => w.slide(nt, grow_first)?,
+        };
+        let what = match step {
+            EditStep::Length { delta, unpaired } => {
+                format!("{nt}:{delta:+}{}", if unpaired { "nt" } else { "" })
+            }
+            EditStep::Slide { grow_first } => {
+                format!("{nt}:slide{}", if grow_first { '+' } else { '-' })
+            }
+        };
         println!("edit {what:<12} {} ({} nt)", e.line(), e.n_nt);
         let Some(prev) = current.take() else { continue };
         let t0 = std::time::Instant::now();
@@ -4447,3 +4476,7 @@ fn grow(
 #[cfg(test)]
 #[path = "tests/skill.rs"]
 mod skill_tests;
+
+#[cfg(test)]
+#[path = "tests/adjust.rs"]
+mod adjust_tests;

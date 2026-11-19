@@ -27,6 +27,8 @@
 //! clicked one.
 //! Sites that are not a length (kissing-loop halves, alpha kissing-loop bulges, hairpin
 //! loops, locked motifs, and every fixed motif a pyFuRNAce `.json` declares) are refused.
+//! A loop or motif between two helices slides along them instead, one pair moving across it
+//! ([`EditableDesign::slide_loop`]).
 //!
 //! Long-form notes: docs/app.md
 
@@ -157,14 +159,14 @@ pub fn step(f: &Frame, inverse: bool) -> Motion {
     }
 }
 
-/// The fewest pairs a kissing loop's hairpin stem keeps when the loop slides along its helix
-/// ([`EditableDesign::slide_loop`]): the loop slides no closer to the crossover than this, and
-/// never across it.
+/// The fewest pairs a helix flanking a sliding loop or motif keeps
+/// ([`EditableDesign::slide_loop`]): the motif slides no closer to that helix's far end (a
+/// crossover, a branch or a strand end) than this, and never across it.
 pub const SLIDE_MIN_STEM_PAIRS: usize = 2;
 
-/// One hairpin stem of a kissing loop: the 5' nucleotide of the pair a slide adds a pair
-/// outside of, or removes (the pair next to the loop's closing pair, so the loop keeps its
-/// closing pair), and the pairs in the stem, out to the crossover or the end.
+/// One hairpin stem of a kissing loop: the 5' nucleotide of the pair a slide moves (the pair
+/// next to the loop's closing pair, so the loop keeps its closing pair), and the pairs in the
+/// stem, out to the crossover or the end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LoopStem {
     pub at: usize,
@@ -179,16 +181,103 @@ pub struct LoopStems {
     pub there: LoopStem,
 }
 
-/// What a slide did: a pair added to one stem, then one taken from the other, each an
-/// ordinary length edit at the nucleotide given (the second in the numbering after the
+/// What slides along its helix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MotifKind {
+    /// A hairpin loop and the hairpin loop the pseudoknot table pairs it with, between the
+    /// two hairpins' stems.
+    KissingLoop,
+    /// A loop or motif inside a helix (an internal loop, a bulge, a locked or fixed motif),
+    /// between the helix outside it and the helix inside it.
+    Internal,
+}
+
+/// One helix flanking a motif.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Flank {
+    /// Its pair abutting the motif, `(5', 3')` by index. It travels with the motif.
+    pub closing: (usize, usize),
+    /// Its stacked pairs, the closing pair included.
+    pub pairs: usize,
+    /// Whether the closing pair encloses the motif (a hairpin stem, an outer helix) rather
+    /// than the motif enclosing it (an inner helix).
+    pub outside: bool,
+    /// The 5' nucleotide of the pair a slide takes from this helix: the first past the closing
+    /// pair that can change length; `None` when none can.
+    pub next: Option<usize>,
+    /// The nucleotide whose pair edit (by the edit convention) puts a new pair between the
+    /// closing pair and `next`, or outside a closing pair that is the whole helix; `None` when
+    /// no pair there can change length.
+    pub grow_at: Option<usize>,
+}
+
+/// A loop or motif that slides along its helix, and the two helices flanking it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Motif {
+    pub kind: MotifKind,
+    /// Its nucleotides, ascending; for a kissing loop, the hairpin loop selected.
+    pub nts: Vec<usize>,
+    /// A kissing loop's own stem and its partner's; an internal motif's outer helix and inner.
+    pub flanks: [Flank; 2],
+    /// Whether one flank's 5' strand continues on the other's 3' strand. Across a kissing loop
+    /// it does: the two hairpins face each other, so a strand running toward the loop on one
+    /// stem runs away from it on the other. Across a nested motif the two 5' strands are one.
+    pub crossed: bool,
+}
+
+impl Motif {
+    /// Flank `k`'s name.
+    #[must_use]
+    pub fn flank_name(&self, k: usize) -> &'static str {
+        match (self.kind, k) {
+            (MotifKind::KissingLoop, 0) => "this loop's stem",
+            (MotifKind::KissingLoop, _) => "the partner loop's stem",
+            (MotifKind::Internal, 0) => "the outer helix",
+            (MotifKind::Internal, _) => "the inner helix",
+        }
+    }
+
+    /// Why the slide that grows the first flank (`grow_first`), or the second, cannot be made.
+    #[must_use]
+    pub fn blocked(&self, grow_first: bool) -> Option<String> {
+        let (g, s) = if grow_first { (0, 1) } else { (1, 0) };
+        let shrink = &self.flanks[s];
+        if shrink.pairs <= SLIDE_MIN_STEM_PAIRS {
+            return Some(match self.kind {
+                MotifKind::KissingLoop => format!(
+                    "the stem on that side has {} pair(s): the loop stays at least \
+                     {SLIDE_MIN_STEM_PAIRS} pairs from the crossover",
+                    shrink.pairs
+                ),
+                MotifKind::Internal => format!(
+                    "{} has {} pair(s): the motif stays at least {SLIDE_MIN_STEM_PAIRS} pairs \
+                     from its end",
+                    self.flank_name(s),
+                    shrink.pairs
+                ),
+            });
+        }
+        if shrink.next.is_none() {
+            return Some(format!("no pair of {} can change length", self.flank_name(s)));
+        }
+        if self.flanks[g].grow_at.is_none() {
+            return Some(format!("no pair of {} can change length", self.flank_name(g)));
+        }
+        None
+    }
+}
+
+/// What a slide did: a pair added to one flanking helix, then one taken from the other, each
+/// an ordinary length edit at the nucleotide given (the second in the numbering after the
 /// first), so the two replay through pyFuRNAce as they were made.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Slid {
-    /// The stems before the slide.
-    pub stems: LoopStems,
-    /// Whether the stem of the loop clicked grew.
-    pub grew_here: bool,
-    /// The pair added: at this nucleotide, these bases (the pair taken from the other stem).
+    /// The motif before the slide.
+    pub motif: Motif,
+    /// Whether the first flank grew.
+    pub grew_first: bool,
+    /// The pair added: at this nucleotide, these bases (the clicked strand's first; the pair
+    /// taken from the other helix, each base on its strand line).
     pub added_at: usize,
     pub bases: String,
     pub added: Outcome,
@@ -255,14 +344,17 @@ pub struct Outcome {
     pub released: Option<String>,
 }
 
-/// One `.dat` row: its frame, the columns after `a3` verbatim, and the line itself while
-/// the row is unchanged, so an untouched row is written back byte for byte.
+/// One `.dat` row: its frame, and the columns after `a3` verbatim.
 #[derive(Debug, Clone)]
 struct Row {
     f: Frame,
     tail: String,
-    line: Option<String>,
 }
+
+/// A row drawn this close to where a row was read (every component of the frame, oxDNA
+/// units), with that row's tail, is written as the line read there: an untouched row, one
+/// moved and moved back, or a pair taken away and put back is written byte for byte.
+const SAME_FRAME_OXU: f64 = 1e-9;
 
 /// One segment of a `_forces.txt`: text kept verbatim, or a trap between two nucleotides.
 #[derive(Debug, Clone)]
@@ -298,6 +390,8 @@ pub struct EditableDesign {
     top_suffix: Option<String>,
     dat_head: Vec<String>,
     rows: Vec<Row>,
+    /// Every row as read: its frame, tail and line, by the frame's `x` ([`SAME_FRAME_OXU`]).
+    read_lines: Vec<(Frame, String, String)>,
     txt_title: String,
     structure: Vec<char>,
     pk_line: Option<String>,
@@ -336,7 +430,7 @@ impl EditableDesign {
         if dat_head.len() < 3 {
             return Err(bad(dat, "fewer than three header lines".into()));
         }
-        let mut rows = Vec::new();
+        let (mut rows, mut read_lines) = (Vec::new(), Vec::new());
         for l in lines.filter(|l| !l.trim().is_empty()) {
             let tok: Vec<&str> = l.split_whitespace().collect();
             if tok.len() < 9 {
@@ -347,13 +441,12 @@ impl EditableDesign {
                 .map(|t| t.parse::<f64>())
                 .collect::<std::result::Result<_, _>>()
                 .map_err(|e| bad(dat, format!("a malformed number ({e})")))?;
-            rows.push(Row {
-                f: Frame { x: [v[0], v[1], v[2]], a1: [v[3], v[4], v[5]], a3: [v[6], v[7], v[8]] },
-                tail: tok[9..].join(" "),
-                line: Some(l.to_string()),
-            });
+            let f = Frame { x: [v[0], v[1], v[2]], a1: [v[3], v[4], v[5]], a3: [v[6], v[7], v[8]] };
+            rows.push(Row { f, tail: tok[9..].join(" ") });
+            read_lines.push((f, tok[9..].join(" "), l.to_string()));
         }
         let n = rows.len();
+        read_lines.sort_by(|a: &(Frame, String, String), b| a.0.x[0].total_cmp(&b.0.x[0]));
 
         // .txt
         let txt = dat.with_extension("txt");
@@ -463,6 +556,7 @@ impl EditableDesign {
             top_suffix,
             dat_head,
             rows,
+            read_lines,
             txt_title,
             structure,
             pk_line,
@@ -589,82 +683,303 @@ impl EditableDesign {
         out
     }
 
-    /// The hairpin loop holding `nt`: its closing pair `(5', 3')`, when `nt` is unpaired inside
-    /// a loop with no stem pair in it.
-    fn hairpin_of(p: &[Option<usize>], nt: usize) -> Option<(usize, usize)> {
-        if nt >= p.len() || p[nt].is_some() {
-            return None;
+    /// The loop or motif holding `nt` that slides along its helix, and the two helices
+    /// flanking it. The motif is `nt`'s loop (every unpaired nucleotide of it), or its fixed
+    /// group for a fixed pair, closed over every fixed group (a locked motif; nucleotides joined
+    /// by steps and pairs that share a fixed reason), pair and loop it touches. A motif with
+    /// one helix outside it and one inside is internal;
+    /// a hairpin loop slides when the pseudoknot table pairs it with another hairpin loop (a
+    /// kissing loop), whether or not the structure line brackets the pairs.
+    ///
+    /// # Errors
+    /// `nt` a helix pair; the exterior loop; a strand end inside the motif; a cap (a hairpin
+    /// loop that kisses no other); a junction of three or more helices; a kissing partner
+    /// that is not a hairpin loop.
+    pub fn motif(&self, nt: usize) -> std::result::Result<Motif, Refused> {
+        let n = self.rows.len();
+        if nt >= n {
+            return Err(Refused(format!("nucleotide {nt} is past the design's {n}")));
         }
-        let i = (0..nt).rev().find(|&k| p[k].is_some())?;
-        let j = p[i]?;
-        (j > nt && (i + 1..j).all(|k| p[k].is_none())).then_some((i, j))
+        let p = partners(&self.structure);
+        if p[nt].is_some() && self.fixed[nt].is_none() {
+            return Err(Refused(
+                "a helix pair: a slide moves a loop or motif along its helix".into(),
+            ));
+        }
+        let m = self.motif_closure(&p, vec![nt])?;
+        let borders = self.motif_borders(&p, &m)?;
+        match borders[..] {
+            [closing] => self.kissing_loop(&p, m, closing),
+            [a, b] => {
+                let (o, q) = if a.0 < b.0 { (a, b) } else { (b, a) };
+                let between = |x: usize| (o.0 < x && x < q.0) || (q.1 < x && x < o.1);
+                let nested = o.0 < q.0 && q.1 < o.1;
+                if !nested || !m.iter().all(|&x| between(x)) {
+                    return Err(Refused("not between two stacked helices".into()));
+                }
+                let flanks = [self.flank(&p, o, true), self.flank(&p, q, false)];
+                Ok(Motif { kind: MotifKind::Internal, nts: m, flanks, crossed: false })
+            }
+            _ => Err(Refused(format!(
+                "a junction of {} helices: a slide needs a motif between two",
+                borders.len()
+            ))),
+        }
     }
 
-    /// The stem closing the hairpin whose closing pair's 5' nucleotide is `i`, for a slide.
-    fn loop_stem(&self, p: &[Option<usize>], i: usize) -> std::result::Result<LoopStem, Refused> {
-        // Lower indices, outermost first: the closing pair is the last.
-        let run = self.helix_run(p, i);
-        let free =
-            |k: usize| self.fixed[k].is_none() && p[k].is_some_and(|q| self.fixed[q].is_none());
-        let at = run
-            .iter()
-            .rev()
-            .skip(usize::from(run.len() > 1))
-            .copied()
-            .find(|&k| free(k))
-            .ok_or_else(|| Refused("no pair of the loop's stem can change length".into()))?;
-        Ok(LoopStem { at, pairs: run.len() })
+    /// `seed` closed over its fixed groups (a locked motif's sites; the nucleotides joined to
+    /// a fixed one by steps and pairs that share its reason), its pairs, and every unpaired
+    /// nucleotide of each loop that holds or borders one of its nucleotides; ascending.
+    fn motif_closure(
+        &self,
+        p: &[Option<usize>],
+        seed: Vec<usize>,
+    ) -> std::result::Result<Vec<usize>, Refused> {
+        let n = p.len();
+        // Each unpaired nucleotide's loop: the 5' nucleotide of the innermost pair enclosing
+        // it, `None` for the exterior loop.
+        let mut loop_of: Vec<Option<usize>> = vec![None; n];
+        let mut members: HashMap<Option<usize>, Vec<usize>> = HashMap::new();
+        let mut stack = Vec::new();
+        for i in 0..n {
+            match p[i] {
+                Some(j) if j > i => stack.push(i),
+                Some(_) => {
+                    stack.pop();
+                }
+                None => {
+                    loop_of[i] = stack.last().copied();
+                    members.entry(loop_of[i]).or_default().push(i);
+                }
+            }
+        }
+        let locks: Vec<Vec<usize>> = self
+            .rigid_groups()
+            .into_iter()
+            .enumerate()
+            .filter(|(k, (label, _))| label.starts_with("lock") && !self.is_length_lock(*k))
+            .map(|(_, (_, g))| g)
+            .collect();
+        let mut inside = vec![false; n];
+        let mut done = BTreeSet::new();
+        let mut todo = seed;
+        while let Some(x) = todo.pop() {
+            if x >= n || std::mem::replace(&mut inside[x], true) {
+                continue;
+            }
+            let prev = x.checked_sub(1).filter(|&k| self.linked(k));
+            let next = self.linked(x).then_some(x + 1);
+            for g in locks.iter().filter(|g| g.contains(&x)) {
+                todo.extend(g.iter().copied());
+            }
+            if let Some(why) = &self.fixed[x] {
+                let same = |k: &usize| self.fixed[*k].as_ref() == Some(why);
+                todo.extend([prev, next, p[x]].into_iter().flatten().filter(same));
+            }
+            let Some(q) = p[x] else {
+                if loop_of[x].is_none() {
+                    return Err(Refused("the exterior loop, which holds the strand ends".into()));
+                }
+                if done.insert(loop_of[x]) {
+                    todo.extend(members[&loop_of[x]].iter().copied());
+                }
+                continue;
+            };
+            // A pair of the motif: its partner, and the loops on either side of it.
+            todo.push(q);
+            todo.extend([prev, next].into_iter().flatten().filter(|&k| p[k].is_none()));
+        }
+        Ok((0..n).filter(|&i| inside[i]).collect())
+    }
+
+    /// The pairs abutting motif `m` (ascending), one per helix that meets it.
+    fn motif_borders(
+        &self,
+        p: &[Option<usize>],
+        m: &[usize],
+    ) -> std::result::Result<Vec<(usize, usize)>, Refused> {
+        let end = || Refused("a strand end inside the motif".into());
+        let mut out = BTreeSet::new();
+        let mut k = 0;
+        while k < m.len() {
+            let (a, mut b) = (m[k], m[k]);
+            while k + 1 < m.len() && m[k + 1] == b + 1 {
+                k += 1;
+                b += 1;
+            }
+            k += 1;
+            if a == 0 || !self.linked(a - 1) || (a..=b).any(|i| !self.linked(i)) {
+                return Err(end());
+            }
+            for x in [a - 1, b + 1] {
+                let q = p[x].ok_or_else(end)?;
+                out.insert((x.min(q), x.max(q)));
+            }
+        }
+        Ok(out.into_iter().collect())
+    }
+
+    /// The hairpin loop `m` closed by `closing` as a kissing loop: the partner from the
+    /// pseudoknot table, which lists every loop however the structure line writes it.
+    fn kissing_loop(
+        &self,
+        p: &[Option<usize>],
+        m: Vec<usize>,
+        closing: (usize, usize),
+    ) -> std::result::Result<Motif, Refused> {
+        let cap = || Refused("a cap (a hairpin loop that kisses no other): one helix only".into());
+        let not_hairpin = || Refused("its kissing partner is not in a hairpin loop".into());
+        let y = self.kissing_partner(&m)?.ok_or_else(cap)?;
+        if p.get(y).is_none_or(Option::is_some) {
+            return Err(not_hairpin());
+        }
+        let pm = self.motif_closure(p, vec![y]).map_err(|_| not_hairpin())?;
+        let [there] = self.motif_borders(p, &pm).map_err(|_| not_hairpin())?[..] else {
+            return Err(not_hairpin());
+        };
+        let flanks = [self.flank(p, closing, true), self.flank(p, there, true)];
+        Ok(Motif { kind: MotifKind::KissingLoop, nts: m, flanks, crossed: true })
+    }
+
+    /// A nucleotide of the half that the pseudoknot table pairs with a half in `m` (from the
+    /// structure line's brackets when the design has no table); `None`: no half is in `m`.
+    fn kissing_partner(&self, m: &[usize]) -> std::result::Result<Option<usize>, Refused> {
+        let held = |r: &(usize, usize)| m.iter().any(|&x| r.0 <= x && x <= r.1);
+        let Some(Ok(entries)) = self.pk_line.as_deref().map(crate::io::pyfurnace_pk::parse_pk_line)
+        else {
+            let pk = pseudoknot_partners(&self.structure);
+            return Ok(m.iter().find_map(|&x| pk[x]).filter(|y| !m.contains(y)));
+        };
+        let mut found = Vec::new();
+        for (_, e) in entries.iter().filter(|(_, e)| !e.ind_fwd.is_empty() && !e.ind_rev.is_empty())
+        {
+            match (e.ind_fwd.iter().any(held), e.ind_rev.iter().any(held)) {
+                (true, true) => return Err(Refused("the loop pairs with itself".into())),
+                (true, false) => found.push(e.ind_rev[0].0),
+                (false, true) => found.push(e.ind_fwd[0].0),
+                (false, false) => {}
+            }
+        }
+        match found[..] {
+            [] => Ok(None),
+            [y] => Ok(Some(y)),
+            _ => Err(Refused(format!("the loop holds halves of {} kissing loops", found.len()))),
+        }
+    }
+
+    /// The helix whose pair abutting a motif is `closing`, read away from the motif: outward
+    /// when the pair encloses it (`outside`), else inward.
+    fn flank(&self, p: &[Option<usize>], closing: (usize, usize), outside: bool) -> Flank {
+        let n = p.len();
+        let mut run = vec![closing];
+        loop {
+            let (a, b) = run[run.len() - 1];
+            let next = if outside {
+                (a > 0
+                    && b + 1 < n
+                    && p[a - 1] == Some(b + 1)
+                    && self.linked(a - 1)
+                    && self.linked(b))
+                .then(|| (a - 1, b + 1))
+            } else {
+                (a + 2 < b && p[a + 1] == Some(b - 1) && self.linked(a) && self.linked(b - 1))
+                    .then(|| (a + 1, b - 1))
+            };
+            match next {
+                Some(x) => run.push(x),
+                None => break,
+            }
+        }
+        let free = |&(a, b): &(usize, usize)| self.fixed[a].is_none() && self.fixed[b].is_none();
+        let moved = run.iter().skip(1).find(|x| free(x)).copied();
+        // A pair edit adds after the clicked nucleotide on its strand and before its partner:
+        // clicking the moved pair's strand nearer the motif puts the new pair on its motif side.
+        let grow_at = match moved {
+            Some((a, b)) => Some(if outside { a } else { b }),
+            None if run.len() == 1 && free(&closing) => {
+                Some(if outside { closing.1 } else { closing.0 })
+            }
+            None => None,
+        };
+        Flank { closing, pairs: run.len(), outside, next: moved.map(|x| x.0), grow_at }
     }
 
     /// The two hairpin stems of the kissing loop holding `nt` (any nucleotide of its loop).
     ///
     /// # Errors
-    /// `nt` not in a hairpin loop that kisses another within the design (a loop that joins
-    /// copies has its partner in another copy), or a stem with no pair that can change.
+    /// As [`Self::motif`]; a motif that is not a kissing loop; a stem with no pair that can
+    /// change.
     pub fn loop_stems(&self, nt: usize) -> std::result::Result<LoopStems, Refused> {
-        let p = partners(&self.structure);
-        let pk = pseudoknot_partners(&self.structure);
-        let not = || {
-            Refused(format!(
-                "nucleotide {nt} is not in a kissing loop whose partner is in this design"
-            ))
-        };
-        let (i, j) = Self::hairpin_of(&p, nt).ok_or_else(not)?;
-        let kiss = (i + 1..j).find_map(|k| pk[k]).ok_or_else(not)?;
-        let (i2, _) = Self::hairpin_of(&p, kiss).ok_or_else(not)?;
-        if i2 == i {
-            return Err(Refused("the loop pairs with itself".into()));
+        let m = self.motif(nt)?;
+        if m.kind != MotifKind::KissingLoop {
+            return Err(Refused(format!("nucleotide {nt} is not in a kissing loop")));
         }
-        Ok(LoopStems { here: self.loop_stem(&p, i)?, there: self.loop_stem(&p, i2)? })
+        let stem = |f: &Flank| {
+            f.next
+                .map(|at| LoopStem { at, pairs: f.pairs })
+                .ok_or_else(|| Refused("no pair of the loop's stem can change length".into()))
+        };
+        Ok(LoopStems { here: stem(&m.flanks[0])?, there: stem(&m.flanks[1])? })
     }
 
-    /// Slide the kissing loop holding `nt` one pair along its helix: a pair added to one
-    /// hairpin stem and the pair next to the other's closing pair taken away, its bases moved
-    /// with it, so the helix between the crossovers keeps its length and its sequence. With
-    /// `grow_here` the stem of the loop clicked grows. The stem that shrinks keeps at least
-    /// [`SLIDE_MIN_STEM_PAIRS`]: the loop never crosses a crossover. Either both edits stand
-    /// or neither.
+    /// Slide the loop or motif holding `nt` ([`Self::motif`]) one pair along its helix: a
+    /// pair added to one flanking helix next to its closing pair, and the pair next to the
+    /// other's closing pair taken away, its bases moved with it, so the helix keeps its length
+    /// and the motif keeps its closing pairs. Each base stays on its strand line of the
+    /// continuous helix ([`Motif::crossed`]), so the sequence read along either line keeps its
+    /// order, and the pair keeps its own traps. With `grow_first` the first flank grows (a kissing loop's own stem; an internal
+    /// motif's outer helix). The helix that shrinks keeps at least [`SLIDE_MIN_STEM_PAIRS`].
+    /// Either both edits stand or neither.
     ///
     /// # Errors
-    /// Not a kissing loop ([`Self::loop_stems`]), the bound reached, or an edit refused.
-    pub fn slide_loop(&mut self, nt: usize, grow_here: bool) -> std::result::Result<Slid, Refused> {
-        let stems = self.loop_stems(nt)?;
-        let (grow, shrink) =
-            if grow_here { (stems.here, stems.there) } else { (stems.there, stems.here) };
-        if shrink.pairs <= SLIDE_MIN_STEM_PAIRS {
-            return Err(Refused(format!(
-                "the stem on that side has {} pair(s): the loop stays at least \
-                 {SLIDE_MIN_STEM_PAIRS} pairs from the crossover",
-                shrink.pairs
-            )));
+    /// No motif that slides ([`Self::motif`]), the bound reached ([`Motif::blocked`]), or an
+    /// edit refused.
+    pub fn slide_loop(
+        &mut self,
+        nt: usize,
+        grow_first: bool,
+    ) -> std::result::Result<Slid, Refused> {
+        let motif = self.motif(nt)?;
+        if let Some(why) = motif.blocked(grow_first) {
+            return Err(Refused(why));
         }
-        let q = partners(&self.structure)[shrink.at]
-            .ok_or_else(|| Refused("the pair to move is not a pair".into()))?;
-        let bases = format!("{}{}", self.bases[shrink.at], self.bases[q]);
+        let (grow, shrink) = if grow_first {
+            (motif.flanks[0], motif.flanks[1])
+        } else {
+            (motif.flanks[1], motif.flanks[0])
+        };
+        let (Some(at), Some(x)) = (grow.grow_at, shrink.next) else {
+            return Err(Refused("no pair to move".into()));
+        };
+        let p = partners(&self.structure);
+        let (Some(y), Some(q)) = (p[x], p[at]) else {
+            return Err(Refused("the pair to move is not a pair".into()));
+        };
+        // The new pair's 5'-strand base and 3'-strand base.
+        let (lo, hi) = if motif.crossed {
+            (self.bases[y], self.bases[x])
+        } else {
+            (self.bases[x], self.bases[y])
+        };
+        let bases = if at < q { format!("{lo}{hi}") } else { format!("{hi}{lo}") };
         let before = self.clone();
-        let added = self.edit(grow.at, 1, Some(&bases))?;
-        let removed_at = added.map.get(shrink.at).and_then(|&m| usize::try_from(m).ok());
-        let removed = match removed_at.map(|at| self.edit(at, -1, None)) {
+        let added = self.edit(at, 1, Some(&bases))?;
+        // The moved pair keeps its own traps: they follow its bases to the new pair.
+        let mut made = vec![true; self.n_nt()];
+        for &m in &added.map {
+            if let Ok(m) = usize::try_from(m) {
+                made[m] = false;
+            }
+        }
+        let new: Vec<usize> = (0..made.len()).filter(|&k| made[k]).collect();
+        if let (&[lo_new, hi_new], Ok(mx), Ok(my)) =
+            (&new[..], usize::try_from(added.map[x]), usize::try_from(added.map[y]))
+        {
+            let to = if motif.crossed { [hi_new, lo_new] } else { [lo_new, hi_new] };
+            self.move_traps([mx, my], to);
+        }
+        let removed_at = added.map.get(x).and_then(|&m| usize::try_from(m).ok());
+        let removed = match removed_at.map(|r| self.edit(r, -1, None)) {
             Some(Ok(o)) => o,
             Some(Err(e)) => {
                 *self = before;
@@ -683,15 +998,34 @@ impl EditableDesign {
             })
             .collect();
         Ok(Slid {
-            stems,
-            grew_here: grow_here,
-            added_at: grow.at,
+            motif,
+            grew_first: grow_first,
+            added_at: at,
             bases,
             added,
             removed_at: removed_at.unwrap_or_default(),
             removed,
             map,
         })
+    }
+
+    /// The traps between the pair `from` re-pointed to `to`, nucleotide by nucleotide, in
+    /// place in the file, and any already between `to`'s two nucleotides dropped.
+    fn move_traps(&mut self, from: [usize; 2], to: [usize; 2]) {
+        let Some(segs) = &mut self.forces else { return };
+        let on =
+            |a: usize, b: usize, q: [usize; 2]| (a, b) == (q[0], q[1]) || (a, b) == (q[1], q[0]);
+        segs.retain(|g| {
+            !matches!(g, ForceSeg::Trap { particle, reference, .. } if on(*particle, *reference, to))
+        });
+        let re = |k: usize| if k == from[0] { to[0] } else { to[1] };
+        for g in segs.iter_mut() {
+            if let ForceSeg::Trap { particle, reference, .. } = g {
+                if on(*particle, *reference, from) {
+                    (*particle, *reference) = (re(*particle), re(*reference));
+                }
+            }
+        }
     }
 
     /// The unpaired nucleotides on `nt`'s strand next to it, `nt` included.
@@ -1286,7 +1620,7 @@ impl EditableDesign {
                         fixed: &mut Vec<Option<String>>| {
             bases.push(x.base);
             strand_of.push(x.strand);
-            rows.push(Row { f: x.f, tail: x.tail.clone(), line: None });
+            rows.push(Row { f: x.f, tail: x.tail.clone() });
             structure.push(x.db);
             fixed.push(None);
         };
@@ -1308,11 +1642,9 @@ impl EditableDesign {
             let mut row = self.rows[k].clone();
             if let Some((m, _)) = motion.filter(|_| mv.contains(&k)) {
                 row.f = m.frame(&row.f);
-                row.line = None;
             }
             if let Some(fr) = redraw.get(&k) {
                 row.f = *fr;
-                row.line = None;
             }
             bases.push(self.bases[k]);
             strand_of.push(self.strand_of[k]);
@@ -1433,7 +1765,7 @@ impl EditableDesign {
             let _ = writeln!(s, "{h}");
         }
         for r in &self.rows {
-            if let Some(l) = &r.line {
+            if let Some(l) = self.line_as_read(r) {
                 let _ = writeln!(s, "{l}");
             } else {
                 let v = [r.f.x, r.f.a1, r.f.a3].concat();
@@ -1544,6 +1876,21 @@ impl EditableDesign {
             put(p(".ligands.pdb"), a)?;
         }
         Ok(written)
+    }
+
+    /// The line read where `r` is drawn, with its tail, if one was.
+    fn line_as_read(&self, r: &Row) -> Option<&str> {
+        let same = |a: &Frame| {
+            [(a.x, r.f.x), (a.a1, r.f.a1), (a.a3, r.f.a3)]
+                .iter()
+                .all(|(u, v)| (0..3).all(|i| (u[i] - v[i]).abs() <= SAME_FRAME_OXU))
+        };
+        let from = self.read_lines.partition_point(|x| x.0.x[0] < r.f.x[0] - SAME_FRAME_OXU);
+        self.read_lines[from..]
+            .iter()
+            .take_while(|x| x.0.x[0] <= r.f.x[0] + SAME_FRAME_OXU)
+            .find(|x| x.1 == r.tail && same(&x.0))
+            .map(|x| x.2.as_str())
     }
 
     /// The nucleotides no edit may change, and why.

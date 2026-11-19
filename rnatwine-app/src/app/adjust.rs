@@ -58,10 +58,10 @@ enum Req {
         reference: Reference,
         assembly: Assembly,
     },
-    /// The kissing loop at `nt` one pair along its helix ([`adj::Editor::slide`]).
+    /// The loop or motif at `nt` one pair along its helix ([`adj::Editor::slide`]).
     Slide {
         nt: usize,
-        grow_here: bool,
+        grow_first: bool,
         flags: Flags,
         reference: Reference,
         assembly: Assembly,
@@ -196,8 +196,8 @@ impl Session {
                                 }),
                         )
                     }
-                    Req::Slide { nt, grow_here, flags, reference, assembly } => {
-                        Rep::Edited(w.slide(nt, grow_here).map_err(|e| msg(&e)).and_then(|e| {
+                    Req::Slide { nt, grow_first, flags, reference, assembly } => {
+                        Rep::Edited(w.slide(nt, grow_first).map_err(|e| msg(&e)).and_then(|e| {
                             draw(&files, &flags, &reference, &assembly).map(|d| Box::new((e, d)))
                         }))
                     }
@@ -241,7 +241,7 @@ pub(super) struct AdjustUi {
     /// The working copy's shape (solver frame) when no relax result or live iterate holds it.
     shape: Option<Positions>,
     /// What the selected nucleotide is, and which nucleotide that answer is for.
-    cell: Option<Cell>,
+    pub(super) cell: Option<Cell>,
     described: Option<usize>,
     describing: bool,
     /// An edit is with the worker. Clicks meanwhile wait in `queued` (merged when they repeat
@@ -276,7 +276,7 @@ pub(super) struct AdjustUi {
     /// of this assembly has chosen one (the next relax searches the states, as Relax does).
     pivots: Option<Vec<JunctionPivot>>,
     last: Option<String>,
-    error: Option<String>,
+    pub(super) error: Option<String>,
     save_name: String,
     saved: Option<String>,
     /// The folder the last save wrote, so the name box does not call it taken.
@@ -786,8 +786,8 @@ impl RnatwineApp {
         }
     }
 
-    /// Slide the kissing loop at the selected nucleotide one pair along its helix.
-    fn adjust_slide(&mut self, grow_here: bool) {
+    /// Slide the loop or motif at the selected nucleotide one pair along its helix.
+    fn adjust_slide(&mut self, grow_first: bool) {
         let Some(nt) = self.selection.map(|s| self.adjust_tile_nt(s as usize)) else { return };
         if self.adjust.in_flight {
             return;
@@ -802,7 +802,7 @@ impl RnatwineApp {
         let Some(s) = &self.adjust.session else { return };
         let req = Req::Slide {
             nt,
-            grow_here,
+            grow_first,
             flags: self.flags.clone(),
             reference: self.reference.clone(),
             assembly,
@@ -884,33 +884,44 @@ impl RnatwineApp {
         None
     }
 
-    /// A kissing loop's slide: its stem and its partner's, and a pair moved from one to the
-    /// other either way, up to the bound by each crossover.
-    fn slide_controls(&mut self, ui: &mut egui::Ui, here: usize, there: usize) {
-        use rnatwine_core::io::design_edit::SLIDE_MIN_STEM_PAIRS as MIN;
-        ui.label(format!(
-            "Kissing loop: this loop's stem {here} bp, its partner's {there} bp. Sliding moves a \
-             pair from one stem to the other, so the loop moves 1 bp along the helix."
-        ));
+    /// A slide: the two helices flanking the loop or motif, and a pair moved across it either
+    /// way, each way disabled with its reason at the bound.
+    fn slide_controls(&mut self, ui: &mut egui::Ui, s: &adj::Slide) {
+        let [(_, a), (_, b)] = &s.flanks;
+        let (one, two) = if s.kissing { ("here", "partner") } else { ("outer", "inner") };
+        ui.label(if s.kissing {
+            format!(
+                "Kissing loop between this loop's stem ({a} bp) and its partner's ({b} bp); a \
+                 slide moves one pair across it."
+            )
+        } else {
+            format!(
+                "Motif between helices of {a} bp (outer) and {b} bp (inner); a slide moves one \
+                 pair across it."
+            )
+        });
         let idle = !self.adjust.in_flight;
-        let bound = format!("The loop stays at least {MIN} pairs from the crossover.");
         let mut grow = None;
-        ui.horizontal(|ui| {
-            let more = ui
-                .add_enabled(idle && there > MIN, egui::Button::new("Slide: +1 bp here"))
-                .on_hover_text("This loop's stem gains a pair, its partner's loses one.")
-                .on_disabled_hover_text(&bound);
-            if more.clicked() {
-                grow = Some(true);
-            }
-            let less = ui
-                .add_enabled(idle && here > MIN, egui::Button::new("Slide: -1 bp here"))
-                .on_hover_text("This loop's stem loses a pair, its partner's gains one.")
-                .on_disabled_hover_text(&bound);
-            if less.clicked() {
-                grow = Some(false);
+        ui.horizontal_wrapped(|ui| {
+            for (first, text) in [
+                (true, format!("+1 bp {one}, -1 bp {two}")),
+                (false, format!("-1 bp {one}, +1 bp {two}")),
+            ] {
+                let why = s.blocked[usize::from(!first)].as_deref();
+                let b = ui
+                    .add_enabled(idle && why.is_none(), egui::Button::new(text))
+                    .on_hover_text(
+                        "The closing pairs move with it; the pair moved keeps its bases.",
+                    )
+                    .on_disabled_hover_text(why.unwrap_or("an edit is running"));
+                if b.clicked() {
+                    grow = Some(first);
+                }
             }
         });
+        for why in s.blocked.iter().flatten() {
+            ui.label(RichText::new(why.as_str()).small());
+        }
         if let Some(g) = grow {
             self.adjust_slide(g);
         }
@@ -942,6 +953,26 @@ impl RnatwineApp {
         self.adjust_save_ui(ui);
     }
 
+    /// A new editing session on `f`'s working copy.
+    pub(super) fn adjust_begin(
+        &mut self,
+        engine: adj::Engine,
+        python: Option<PathBuf>,
+        f: DesignFiles,
+    ) {
+        self.adjust.end();
+        self.adjust.origin = Some(f.clone());
+        let assembly = self.adjust_assembly().ok().flatten();
+        self.adjust.session = Some(Session::start(
+            engine,
+            python,
+            f,
+            self.flags.clone(),
+            self.reference.clone(),
+            assembly,
+        ));
+    }
+
     fn adjust_start_ui(&mut self, ui: &mut egui::Ui) {
         let python = match &self.adjust.found {
             Some(Ok(f)) => Some(f.python.clone()),
@@ -961,19 +992,7 @@ impl RnatwineApp {
                 let go =
                     ui.add_enabled(ready, egui::Button::new(format!("Start editing {}", f.name)));
                 if go.clicked() && ready {
-                    {
-                        self.adjust.end();
-                        self.adjust.origin = Some(f.clone());
-                        let assembly = self.adjust_assembly().ok().flatten();
-                        self.adjust.session = Some(Session::start(
-                            engine,
-                            python,
-                            f,
-                            self.flags.clone(),
-                            self.reference.clone(),
-                            assembly,
-                        ));
-                    }
+                    self.adjust_begin(engine, python, f);
                 }
             }
         }
@@ -1023,15 +1042,18 @@ impl RnatwineApp {
                         end(&h.to)
                     ));
                 }
-                if let Some([here, there]) = c.slide {
-                    slide = Some((here, there));
+                if let Some(s) = &c.slide {
+                    slide = Some(s.clone());
                 } else if !c.editable() {
                     ui.colored_label(crate::theme::warn(ui), format!("not editable: {}", c.why));
                 }
+                if let Some(why) = c.no_slide.as_deref() {
+                    ui.label(RichText::new(format!("no slide: {why}")).small());
+                }
             }
         }
-        if let Some((here, there)) = slide {
-            self.slide_controls(ui, here, there);
+        if let Some(s) = slide {
+            self.slide_controls(ui, &s);
         }
         let editable = cell.as_ref().is_some_and(Cell::editable)
             || (self.adjust.in_flight && self.selection.is_some());
