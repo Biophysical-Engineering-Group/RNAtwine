@@ -286,10 +286,14 @@ impl ImportUi {
         }
         let mut open = self.open;
         let mut action = None;
+        // As tall as the app's window allows: egui's default window height would leave the
+        // loops, locks and quality below the dot-bracket out of sight.
+        let room = (ctx.content_rect().height() - 100.0).max(200.0);
         egui::Window::new("Import structure").open(&mut open).default_width(760.0).show(
             ctx,
             |ui| {
-                egui::ScrollArea::vertical().max_height(620.0).show(ui, |ui| {
+                let area = egui::ScrollArea::vertical().max_height(room);
+                area.min_scrolled_height(room).show(ui, |ui| {
                     action = self.body(ui);
                 });
             },
@@ -355,12 +359,17 @@ impl ImportUi {
             "() stems, other brackets kissing loops, & between strands. Edit it and re-import to \
              change what pairs; its length and breaks must stay the input's.",
         );
-        ui.add(
-            egui::TextEdit::multiline(&mut self.db_text)
-                .code_editor()
-                .desired_rows(4)
-                .desired_width(f32::INFINITY),
-        );
+        // Four rows, scrolled within, so a long structure's dot-bracket leaves the choices
+        // below it in sight.
+        let rows = 4.0 * ui.text_style_height(&egui::TextStyle::Monospace) + 12.0;
+        egui::ScrollArea::vertical().id_salt("dot_bracket").max_height(rows).show(ui, |ui| {
+            ui.add(
+                egui::TextEdit::multiline(&mut self.db_text)
+                    .code_editor()
+                    .desired_rows(4)
+                    .desired_width(f32::INFINITY),
+            );
+        });
 
         ui.separator();
         ui.label(

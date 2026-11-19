@@ -285,6 +285,27 @@ pub fn section(ui: &mut egui::Ui, title: impl Into<String>) -> egui::Response {
     row.inner
 }
 
+/// The widest a column of a table may be for the table to fit `avail` points, its columns
+/// `gap` apart and each as wide as its widest cell (`widths`) up to the bound: narrower columns
+/// keep their width and wider ones wrap at it. Infinite when the table fits as it is. For
+/// `egui::Grid::max_col_width`, so a side-panel table wraps instead of scrolling sideways.
+#[must_use]
+pub fn column_bound(avail: f32, gap: f32, widths: &[f32]) -> f32 {
+    let room = avail - gap * widths.len().saturating_sub(1) as f32;
+    let mut w = widths.to_vec();
+    w.sort_by(f32::total_cmp);
+    // Columns below index k keep their width; the rest share what is left equally.
+    let mut below = 0.0;
+    for (k, x) in w.iter().enumerate() {
+        let bound = (room - below) / (w.len() - k) as f32;
+        if bound <= *x {
+            return bound.max(0.0);
+        }
+        below += x;
+    }
+    f32::INFINITY
+}
+
 /// Choices of which one is on, side by side in one well.
 pub fn segmented<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let pal = of(ui);

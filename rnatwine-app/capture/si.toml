@@ -16,8 +16,8 @@
 #   step, page                   open/build/inspect/edit/export; build: start, setup, tile,
 #                                copies, lattice, blocks; inspect: run, compare, runs
 #   view, geometry, colour       coarse/twine/tube/atom; relaxed/drawn; the colour menu's modes
-#   camera, lamp                 { preset, yaw, pitch, roll, zoom }, { azimuth, elevation,
-#                                ambient, rim, edge }
+#   camera, lamp                 { preset, yaw, pitch, roll, zoom, pan }, { azimuth,
+#                                elevation, ambient, rim, edge }
 #   select, window, reference,   a nucleotide (or "front"); view_options/camera/about/settings;
 #   overlay, edit, thermal,      a structure or map to compare with; an editing session; the
 #   handle, open, wait_s         thermal motion; hover or pin a loop handle; a file to open

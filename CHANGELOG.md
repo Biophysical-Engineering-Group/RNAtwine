@@ -6,6 +6,14 @@ CI and publishes the wheels (`.github/workflows/`).
 
 ## Unreleased
 
+- **Panel layout and loop handles.** The A/B comparison's two tables fit the side panel: the
+  values keep their width and the metrics' names and the loop table's headings wrap, where the
+  tables ran past the panel's edge and cut the B column. The Import structure window opens as
+  tall as the app's window allows, its dot-bracket in a four-row box, so the loops, locks and
+  quality table below it are in sight. Under Start editing, the Edit step says whether the
+  saved design gets its pyFuRNAce `.json`. The Build start screen resolves the loop roles, so
+  the handles of a design just opened mark the loops that still need one. Capture scripts take
+  `camera = { pan = [right, down] }`, the points the model is moved in the view.
 - **Capture mode.** `RNAtwine --capture <script.toml> <out dir>` (from the bundle,
   `bin/RNAtwine.app/Contents/MacOS/RNAtwine --capture ...`) takes screen captures of the app's
   own window as the GPU draws it. The window opens at the script's size in points and pixels per

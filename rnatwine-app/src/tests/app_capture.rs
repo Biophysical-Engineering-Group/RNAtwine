@@ -196,3 +196,72 @@ blocks = 2
     assert_eq!(s.shots, 2);
     assert!(s.failed.is_empty(), "{:#?}", s.failed);
 }
+
+#[test]
+fn a_camera_pan_moves_the_model_across_the_view_by_its_points() {
+    crate::prefs::freeze();
+    let (script, out) = fixture_script(
+        "capture-pan",
+        r#"
+[[shot]]
+name = "still"
+design = "fixture"
+relax = true
+step = "inspect"
+colour = "plain"
+theme = "light"
+
+[[shot]]
+name = "panned"
+design = "fixture"
+relax = true
+step = "inspect"
+colour = "plain"
+theme = "light"
+camera = { pan = [120, 0] }
+"#,
+    );
+    // The app's own size: at the fixture scripts' 960 points the side panel covers the view's
+    // right part, and a model panned right would slide under it.
+    let text = std::fs::read_to_string(&script).unwrap();
+    std::fs::write(
+        &script,
+        text.replace("width = 960\nheight = 640", "width = 1440\nheight = 900"),
+    )
+    .unwrap();
+    let s = crate::app::shots::script(&script, &out, &[], true).unwrap();
+    assert!(s.failed.is_empty(), "{:#?}", s.failed);
+    let m: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(out.join("manifest.json")).unwrap()).unwrap();
+    let view: Vec<usize> = m["shots"][0]["view"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_u64().unwrap() as usize)
+        .collect();
+    // Each picture's columns, counting the pixels off the ground in the view's middle band
+    // (the toolbar above and the label below stand still).
+    let profile = |name: &str| -> Vec<f64> {
+        let file = std::fs::File::open(out.join(format!("{name}.png"))).unwrap();
+        let mut r = png::Decoder::new(std::io::BufReader::new(file)).read_info().unwrap();
+        let mut px = vec![0; r.output_buffer_size().unwrap()];
+        let info = r.next_frame(&mut px).unwrap();
+        let (w, ch) = (info.width as usize, info.color_type.samples());
+        let at = |x: usize, y: usize| &px[(y * w + x) * ch..(y * w + x) * ch + 3];
+        let (x0, y0, vw, vh) = (view[0], view[1], view[2], view[3]);
+        let ground = at(x0 + 4, y0 + vh / 2).to_vec();
+        (x0..x0 + vw)
+            .map(|x| {
+                let off =
+                    |y: &usize| at(x, *y).iter().zip(&ground).any(|(a, b)| a.abs_diff(*b) > 24);
+                (y0 + vh / 4..y0 + 3 * vh / 4).filter(off).count() as f64
+            })
+            .collect()
+    };
+    let (a, b) = (profile("still"), profile("panned"));
+    assert!(a.iter().sum::<f64>() > 100.0, "no model in the view");
+    // The shift that best lays the still profile on the panned one.
+    let score = |d: usize| a.iter().zip(&b[d..]).map(|(p, q)| p * q).sum::<f64>();
+    let best = (0..200).max_by(|x, y| score(*x).total_cmp(&score(*y))).unwrap();
+    assert!(best.abs_diff(120) <= 4, "the model moved {best} px for a 120-point pan");
+}

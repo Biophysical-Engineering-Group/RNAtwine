@@ -13,7 +13,8 @@
 # before keeps its session; any other opens afresh, so the shots are ordered by session.
 # Three sessions relax in the run: the young tile from its setup (and again from its run file,
 # for two runs to compare) and the three-tile design for the map, about a minute in all.
-# The run files and references below are outside the repository: edit [paths] to move them.
+# The run files, references and the two design copies without saved loop roles (for the shots
+# of loops that still need a role) are outside the repository: edit [paths] to move them.
 
 library = "../../library/designs"
 
@@ -25,6 +26,7 @@ ppp = 2.0
 [paths]
 runs = "~/ClaudeScience/RNAmodeling/captures/inputs/runs"
 refs = "~/ClaudeScience/RNAmodeling/RCSB Origami"
+designs = "~/ClaudeScience/RNAmodeling/captures/inputs/designs"
 
 [[shot]]
 name = "open-library"
@@ -47,7 +49,7 @@ name = "open-drawn"
 section = "open"
 caption = "A design just opened, drawn as pyFuRNAce drew it. The label under the view reads AS DRAWN, and loop handles mark the loops that still need a role."
 themes = ["light", "dark"]
-design = "6HBC_prog"
+design = "{designs}/7EZ0_REPLACED/7EZ0_REPLACED.dat"
 step = "build"
 page = "start"
 colour = "plain"
@@ -69,7 +71,7 @@ name = "build-setups"
 section = "build"
 caption = "The Build start screen. One card for each kind of setup, with what it relaxes, and the design's saved setups below them."
 themes = ["light", "dark"]
-design = "6HBC_prog"
+design = "5HTA"
 step = "build"
 page = "start"
 colour = "plain"
@@ -89,7 +91,8 @@ name = "build-handles"
 section = "build"
 caption = "Loop handles over the view. A filled sapphire disc closes, a hollow one is left open, a gold one joins copies, and a dashed disc with a question mark still needs a role. The loop under the pointer shows its role and a dashed arc to its other half."
 themes = ["light", "dark"]
-design = "6HBC_prog"
+design = "{designs}/3H-2DT/3H-2DT.dat"
+setup = "one_loop_of_each_role"
 step = "build"
 page = "tile"
 colour = "plain"
@@ -174,20 +177,6 @@ colour = "plain"
 camera = { yaw = 20, pitch = -25 }
 
 [[shot]]
-name = "build-relax-progress"
-section = "build"
-caption = "A relax in progress. The twine bar shows how far the whole run has come; under it, what is relaxing and its stage, the time so far against the time expected, Cancel relax and the folded Details."
-themes = ["light", "dark"]
-design = "6HBC_prog"
-setup = "young_7PTK_other_isomer"
-relax = true
-relax_capture_s = 6
-step = "build"
-page = "setup"
-colour = "plain"
-camera = { yaw = 20, pitch = -25 }
-
-[[shot]]
 name = "start-first-relax"
 section = "getting-started"
 caption = "A tile after its first relax. Inspect opens on This run, with the four numbers that judge the result and the kissing-loop table; the label under the view reads RELAXED, run"
@@ -232,6 +221,20 @@ step = "export"
 window = "quit"
 
 [[shot]]
+name = "build-relax-progress"
+section = "build"
+caption = "A relax in progress. The twine bar shows how far the whole run has come; under it, what is relaxing and its stage, the time so far against the time expected, Cancel relax and the folded Details."
+themes = ["light", "dark"]
+design = "6HBC_prog"
+setup = "young_7PTK_other_isomer"
+relax = true
+relax_capture_s = 6
+step = "build"
+page = "setup"
+colour = "plain"
+camera = { yaw = 20, pitch = -25 }
+
+[[shot]]
 name = "inspect-this-run"
 section = "inspect"
 caption = "This run. The metrics of the run on screen, then the kissing loops, counted by outcome and listed one by one with gap, twist error and outcome."
@@ -260,7 +263,7 @@ run = "{runs}/young_7PTK_other_isomer.rtrun"
 step = "inspect"
 page = "run"
 atoms = true
-select = "front"
+select = 428
 camera = { yaw = 20, pitch = -25 }
 
 [[shot]]
@@ -272,7 +275,7 @@ run = "{runs}/young_7PTK_other_isomer.rtrun"
 step = "inspect"
 colour = "flexibility"
 window = "view_options"
-camera = { yaw = 20, pitch = -25 }
+camera = { yaw = 20, pitch = -25, pan = [200, 0] }
 
 [[shot]]
 name = "inspect-thermal-motion"
@@ -285,7 +288,7 @@ view = "twine"
 colour = "flexibility"
 thermal = true
 window = "view_options"
-camera = { yaw = 20, pitch = -25 }
+camera = { yaw = 20, pitch = -25, pan = [200, 0] }
 wait_s = 1.0
 
 [[shot]]

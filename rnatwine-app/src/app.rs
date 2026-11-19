@@ -142,6 +142,14 @@ fn short(s: &str, n: usize) -> String {
     }
 }
 
+/// The widest of `cells` laid out on one line, each in its text style, points.
+fn widest<'a>(ui: &egui::Ui, cells: impl Iterator<Item = (&'a str, &'a egui::TextStyle)>) -> f32 {
+    cells.fold(0.0, |w, (t, s)| {
+        let font = s.resolve(ui.style());
+        w.max(ui.painter().layout_no_wrap(t.to_owned(), font, egui::Color32::WHITE).size().x)
+    })
+}
+
 /// State shared with the render callback. Lives in egui's paint-callback
 /// resources so it survives across frames.
 struct GpuState {
@@ -2079,6 +2087,9 @@ impl RnatwineApp {
         };
         let saved = rnatwine_run::setups::list_setups(&files);
         if !self.assemble_started {
+            // The loop handles over the view show the roles: resolved here as on a setup's
+            // panel, so a design just opened marks the loops that still need one.
+            self.refresh_loops();
             // Each setup with what it builds: read from its own config, so the line cannot
             // disagree with what loading it does.
             let described: Vec<(String, std::path::PathBuf, String, usize)> = saved
@@ -2801,6 +2812,15 @@ impl RnatwineApp {
             handles::bubble(&painter, anchor, centre, key, *state, pal);
         }
         (all, nts)
+    }
+
+    /// Move the model `d` points across the view `rect`, as a drag does. The camera takes a
+    /// drag as a share of the view's height, and of the field drawn in a view of this shape:
+    /// the structure then stays under the pointer.
+    pub(crate) fn pan_view(&mut self, d: egui::Vec2, rect: egui::Rect) {
+        let tall = self.camera.fov_for(rect.aspect_ratio()) * 0.5;
+        let per_point = tall.tan() / (self.camera.fov_y * 0.5).tan() / rect.height().max(1.0);
+        self.camera.pan(d.x * per_point, d.y * per_point);
     }
 
     /// Highlight a loop in the view (copy 0's, in an assembly).
@@ -3640,7 +3660,26 @@ impl RnatwineApp {
         }
 
         ui.separator();
-        egui::Grid::new("ab").striped(true).num_columns(4).show(ui, |ui| {
+        // The tables fit the panel: values keep their width and the longest cells, the
+        // metrics' names and the loop table's headings, wrap in the room left.
+        let (body, mono) = (egui::TextStyle::Body, egui::TextStyle::Monospace);
+        let delta = |m: &rnatwine_run::history::MetricPair| {
+            if m.changed {
+                m.delta.clone()
+            } else {
+                "=".to_string()
+            }
+        };
+        let deltas: Vec<String> = c.metrics.iter().map(delta).collect();
+        let widths = [
+            widest(ui, c.metrics.iter().map(|m| (m.name, &body)).chain([("metric", &body)])),
+            widest(ui, c.metrics.iter().map(|m| (m.a.as_str(), &mono)).chain([("A", &body)])),
+            widest(ui, c.metrics.iter().map(|m| (m.b.as_str(), &mono)).chain([("B", &body)])),
+            widest(ui, deltas.iter().map(|d| (d.as_str(), &mono)).chain([("delta", &body)])),
+        ];
+        let gap = ui.spacing().item_spacing.x;
+        let bound = theme::column_bound(ui.available_width(), gap, &widths);
+        egui::Grid::new("ab").striped(true).num_columns(4).max_col_width(bound).show(ui, |ui| {
             ui.label(RichText::new("metric").strong());
             ui.label(RichText::new("A").strong());
             ui.label(RichText::new("B").strong());
@@ -3665,33 +3704,55 @@ impl RnatwineApp {
         // Per-KL detail: gap AND twist, never the boolean alone.
         if !c.kl.is_empty() {
             theme::section(ui, "Kissing loops");
-            egui::Grid::new("abkl").striped(true).num_columns(6).show(ui, |ui| {
-                for h in [
-                    "loop",
-                    "gap A (A)",
-                    "gap B (A)",
-                    "twist A (deg)",
-                    "twist B (deg)",
-                    "formed A/B",
-                ] {
-                    ui.label(RichText::new(h).strong());
-                }
-                ui.end_row();
-                for k in &c.kl {
-                    ui.label(RichText::new(&k.key).monospace());
-                    ui.label(RichText::new(format!("{:.3}", k.gap_a)).monospace());
-                    ui.label(RichText::new(format!("{:.3}", k.gap_b)).monospace());
-                    ui.label(RichText::new(format!("{:.2}", k.twist_a)).monospace());
-                    ui.label(RichText::new(format!("{:.2}", k.twist_b)).monospace());
-                    ui.label(format!(
-                        "{}/{}{}",
-                        if k.formed_a { "yes" } else { "no" },
-                        if k.formed_b { "yes" } else { "no" },
-                        if k.was_closed { "  (pre-closed)" } else { "" }
-                    ));
+            let heads =
+                ["loop", "gap A (A)", "gap B (A)", "twist A (deg)", "twist B (deg)", "formed A/B"];
+            let yes = |f: bool| if f { "yes" } else { "no" };
+            let rows: Vec<[String; 6]> =
+                c.kl.iter()
+                    .map(|k| {
+                        [
+                            k.key.clone(),
+                            format!("{:.3}", k.gap_a),
+                            format!("{:.3}", k.gap_b),
+                            format!("{:.2}", k.twist_a),
+                            format!("{:.2}", k.twist_b),
+                            format!(
+                                "{}/{}{}",
+                                yes(k.formed_a),
+                                yes(k.formed_b),
+                                if k.was_closed { "  (pre-closed)" } else { "" }
+                            ),
+                        ]
+                    })
+                    .collect();
+            // Every column monospace but the last, which is words.
+            let style = |j: usize| if j == 5 { &body } else { &mono };
+            let widths: Vec<f32> = (0..6)
+                .map(|j| {
+                    let cells = rows.iter().map(|r| (r[j].as_str(), style(j)));
+                    widest(ui, cells.chain([(heads[j], &body)]))
+                })
+                .collect();
+            let bound = theme::column_bound(ui.available_width(), gap, &widths);
+            egui::Grid::new("abkl").striped(true).num_columns(6).max_col_width(bound).show(
+                ui,
+                |ui| {
+                    for h in heads {
+                        ui.label(RichText::new(h).strong());
+                    }
                     ui.end_row();
-                }
-            });
+                    for r in &rows {
+                        for (j, cell) in r.iter().enumerate() {
+                            if j == 5 {
+                                ui.label(cell);
+                            } else {
+                                ui.label(RichText::new(cell).monospace());
+                            }
+                        }
+                        ui.end_row();
+                    }
+                },
+            );
             ui.label(
                 RichText::new("A loop is formed when its halves are within 5 degrees of register.")
                     .small()
@@ -5168,12 +5229,7 @@ impl eframe::App for RnatwineApp {
             {
                 self.camera.orbit(d.x * 0.008, d.y * 0.008);
             } else if response.dragged() {
-                // The camera takes a drag as a share of the view's height, and of the field
-                // drawn in a view of this shape: the structure then stays under the pointer.
-                let tall = self.camera.fov_for(rect.aspect_ratio()) * 0.5;
-                let per_point =
-                    tall.tan() / (self.camera.fov_y * 0.5).tan() / rect.height().max(1.0);
-                self.camera.pan(d.x * per_point, d.y * per_point);
+                self.pan_view(d, rect);
                 self.adjust.centre_paused = true;
             }
             if response.hovered() {

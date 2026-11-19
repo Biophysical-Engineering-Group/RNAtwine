@@ -49,7 +49,7 @@ fn every_key_is_read_into_its_field() {
         view = "tube"
         geometry = "drawn"
         colour = "reference"
-        camera = { preset = "long", yaw = 30, pitch = -12.5, roll = 90, zoom = 1.4 }
+        camera = { preset = "long", yaw = 30, pitch = -12.5, roll = 90, zoom = 1.4, pan = [200, -15.5] }
         lamp = { azimuth = 165, elevation = 25, ambient = 0.3, rim = 0.4, edge = 0.5 }
         select = 520
         window = "camera"
@@ -76,8 +76,14 @@ fn every_key_is_read_into_its_field() {
     assert_eq!((x.relax, x.relax_capture_s), (true, Some(4.0)));
     assert_eq!((x.step, x.page), (Step::Inspect, Some(Page::Inspect(InspectPage::Experiment))));
     assert_eq!((x.view, x.drawn, x.colour), (View::Tube, true, Some(ColourMode::Reference)));
-    let c =
-        CameraSpec { preset: ViewPreset::DownLong, yaw: 30.0, pitch: -12.5, roll: 90.0, zoom: 1.4 };
+    let c = CameraSpec {
+        preset: ViewPreset::DownLong,
+        yaw: 30.0,
+        pitch: -12.5,
+        roll: 90.0,
+        zoom: 1.4,
+        pan: [200.0, -15.5],
+    };
     assert_eq!(x.camera, c);
     let l = x.lamp.unwrap();
     assert_eq!((l.azimuth, l.elevation), (Some(165.0), Some(25.0)));
@@ -139,6 +145,9 @@ fn values_of_the_wrong_kind_or_out_of_range_are_refused() {
         ("select = -1", "nucleotide index"),
         ("select = \"middle\"", "nucleotide index or \"front\""),
         ("camera = { zoom = 0 }", "zoom must be above 0"),
+        ("camera = { pan = [200] }", "pan must be [right, down]"),
+        ("camera = { pan = 200 }", "pan must be [right, down]"),
+        ("camera = { pan = [200, \"up\"] }", "'pan' must be a number"),
         ("lamp = { rim = 1.5 }", "shares, 0 to 1"),
         ("wait_s = -2", "number of seconds"),
         ("relax_capture_s = 3", "needs relax = true"),

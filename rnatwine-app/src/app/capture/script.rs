@@ -38,7 +38,7 @@ pub const SHOT_KEYS: &[(&str, &str)] = &[
     ("drawn_model", "the drawing as a pale overlay on the relaxed model (View options)"),
     ("atoms", "build the full-atom structure, whatever the view (for the card)"),
     ("colour", "plain, displacement, flexibility, strand, reference, strain, bend, kl_role"),
-    ("camera", "{ preset, yaw, pitch, roll, zoom }: degrees and a factor from the framing"),
+    ("camera", "{ preset, yaw, pitch, roll, zoom, pan }: degrees, a factor, then points moved"),
     ("lamp", "{ azimuth, elevation, ambient, rim, edge }: the Camera window's lighting"),
     ("select", "a nucleotide index, or \"front\": a paired one near the view's middle"),
     ("window", "view_options, camera, about, settings, or quit (the unsaved-runs dialog)"),
@@ -57,7 +57,7 @@ pub const SHOT_KEYS: &[(&str, &str)] = &[
 ];
 
 /// The keys of `camera = { ... }`.
-const CAMERA_KEYS: &[&str] = &["preset", "yaw", "pitch", "roll", "zoom"];
+const CAMERA_KEYS: &[&str] = &["preset", "yaw", "pitch", "roll", "zoom", "pan"];
 /// The keys of `lamp = { ... }`.
 const LAMP_KEYS: &[&str] = &["azimuth", "elevation", "ambient", "rim", "edge"];
 /// The keys of `[window]`.
@@ -174,7 +174,8 @@ const APPLIES: &[(&str, Apply)] = &[
 
 /// The camera, from the framing of the whole model: a named view, then turns in degrees about
 /// the view's vertical (yaw), horizontal (pitch) and depth (roll) axes, then a zoom factor
-/// (above 1 is closer).
+/// (above 1 is closer), then a pan: the points the model moves right and down in the view, as
+/// a drag moves it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CameraSpec {
     pub preset: ViewPreset,
@@ -182,11 +183,19 @@ pub struct CameraSpec {
     pub pitch: f32,
     pub roll: f32,
     pub zoom: f32,
+    pub pan: [f32; 2],
 }
 
 impl Default for CameraSpec {
     fn default() -> Self {
-        Self { preset: ViewPreset::Canonical, yaw: 0.0, pitch: 0.0, roll: 0.0, zoom: 1.0 }
+        Self {
+            preset: ViewPreset::Canonical,
+            yaw: 0.0,
+            pitch: 0.0,
+            roll: 0.0,
+            zoom: 1.0,
+            pan: [0.0, 0.0],
+        }
     }
 }
 
@@ -615,6 +624,12 @@ fn camera_table(t: &Table) -> Result<CameraSpec> {
             "zoom" => {
                 c.zoom = number_of(v, k)? as f32;
                 ensure!(c.zoom > 0.0, "camera zoom must be above 0");
+            }
+            "pan" => {
+                let xy = v.as_array().filter(|a| a.len() == 2).context(
+                    "camera pan must be [right, down], points: pan = [200, 0] moves the model right",
+                )?;
+                c.pan = [number_of(&xy[0], "pan")? as f32, number_of(&xy[1], "pan")? as f32];
             }
             "yaw" => c.yaw = number_of(v, k)? as f32,
             "pitch" => c.pitch = number_of(v, k)? as f32,

@@ -638,7 +638,7 @@ and a leading `~`. Each `[[shot]]` takes:
 | `drawn_model` | the drawing as a pale overlay on the relaxed model (View options) |
 | `atoms` | build the full-atom structure whatever the view, for the card's conformation |
 | `colour` | `plain`, `displacement` (default), `flexibility`, `strand`, `reference`, `strain`, `bend`, `kl_role` |
-| `camera` | `{ preset, yaw, pitch, roll, zoom }`: `front`, `long`, `second` or `quarter`, then degrees and a factor (above 1 closer) from the framing of the whole model |
+| `camera` | `{ preset, yaw, pitch, roll, zoom, pan }`: `front`, `long`, `second` or `quarter`, then degrees and a factor (above 1 closer) from the framing of the whole model, then `pan = [right, down]`, the points the model is moved in the view as a drag moves it (to clear a window over the view) |
 | `lamp` | `{ azimuth, elevation, ambient, rim, edge }`, as the Camera window sets them, for the shot's ground |
 | `select` | a nucleotide index, or `"front"`: a paired one near the view's middle |
 | `window` | `view_options`, `camera`, `about`, `settings`, or `quit` (the unsaved-runs dialog) |
@@ -834,11 +834,12 @@ both:
 **pyFuRNAce is an optional tool.** In the app it is used for one thing: when an edited
 pyFuRNAce design is saved, the user's own pyFuRNAce, run as a separate Python process
 (`rnatwine_run::adjust`), writes the saved design's `.json`. The Edit step looks for a Python
-that has it in this order: the path in the Python field of the save section (kept in the
-preferences file), `RNATWINE_PYFURNACE_PYTHON`, an active conda environment, `python3` and
-`python` on `PATH`, and the usual conda and Homebrew locations with their environments.
-Without one, the save section says so, the saved design gets no `.json`, and everything else
-works as before. The found version is checked against the versions whose `.json` RNAtwine
+that has it in this order: the path in the Python field (under **Start editing** and in the
+save section; kept in the preferences file), `RNATWINE_PYFURNACE_PYTHON`, an active conda
+environment, `python3` and `python` on `PATH`, and the usual conda and Homebrew locations with
+their environments. For a pyFuRNAce design, the Edit step says under **Start editing** and in
+the save section whether the saved design gets its `.json`. Without pyFuRNAce it says so, the
+saved design gets no `.json`, and everything else works as before. The found version is checked against the versions whose `.json` RNAtwine
 reads (`pyfurnace_json::SUPPORTED_VERSIONS`). Another version still runs, and the save
 section says it is untested.
 

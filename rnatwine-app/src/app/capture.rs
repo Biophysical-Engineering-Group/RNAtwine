@@ -744,7 +744,12 @@ impl Runner {
                 let said = app.load_error.clone().unwrap_or_else(|| app.status.clone());
                 self.say(&format!("  Relax pressed: {said}"));
             }
-            Act::Camera => camera(&s, app, s.theme == Theme::Dark),
+            Act::Camera => {
+                if s.camera.pan != [0.0, 0.0] && !app.view_rect.is_positive() {
+                    self.problem("the camera's pan needs the view on screen".into());
+                }
+                camera(&s, app, s.theme == Theme::Dark);
+            }
             Act::Select(Select::Nt(n)) => app.select_nt(Some(*n), None),
             Act::Select(Select::Front) => match super::shots::front_paired(app) {
                 Some((nt, _)) => app.select_nt(Some(nt), None),
@@ -1167,6 +1172,11 @@ fn camera(s: &Shot, app: &mut RnatwineApp, dark: bool) {
         let step = left.clamp(1.0 / most, most);
         app.camera.zoom_by(step);
         left /= step;
+    }
+    // The pan last, at the zoom it is seen at.
+    let r = app.view_rect;
+    if c.pan != [0.0, 0.0] && r.is_positive() {
+        app.pan_view(egui::vec2(c.pan[0], c.pan[1]), r);
     }
     let mut light = crate::theme::ViewLight::default();
     if let Some(l) = s.lamp {

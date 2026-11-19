@@ -1036,6 +1036,8 @@ impl RnatwineApp {
                     ui.add_enabled(ready, egui::Button::new(format!("Start editing {}", f.name)));
                 if go.clicked() && ready {
                     self.adjust_begin(engine, python, f);
+                } else {
+                    self.adjust_json_ui(ui);
                 }
             }
         }
@@ -1233,10 +1235,11 @@ impl RnatwineApp {
     }
 
     /// For a pyFuRNAce design: whether its saved copy gets a pyFuRNAce .json, which
-    /// pyFuRNAce writes, and the Python to find pyFuRNAce in when it was not found.
+    /// pyFuRNAce writes, and the Python to find pyFuRNAce in when it was not found. Said
+    /// under Start editing for the open design, and in the save section for the edited one.
     fn adjust_json_ui(&mut self, ui: &mut egui::Ui) {
-        let drawn_in_pyfurnace =
-            self.adjust.origin.as_ref().is_some_and(|o| adj::design_json(o).is_ok());
+        let design = self.adjust.origin.as_ref().or(self.files.as_ref());
+        let drawn_in_pyfurnace = design.is_some_and(|o| adj::design_json(o).is_ok());
         if !drawn_in_pyfurnace {
             return;
         }

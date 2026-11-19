@@ -116,3 +116,19 @@ fn the_default_view_light_is_the_light_the_view_has_always_had() {
     let d = top.dir();
     assert!(d[0].abs() < 1e-6 && (d[1] - 1.0).abs() < 1e-6 && d[2].abs() < 1e-6);
 }
+
+#[test]
+fn a_table_too_wide_for_its_room_wraps_its_widest_columns_and_fits() {
+    // Fits as it is: no bound.
+    assert_eq!(column_bound(200.0, 10.0, &[50.0, 60.0]), f32::INFINITY);
+    // 380 points of room: the two narrow columns keep their width, the wide one wraps.
+    let b = column_bound(400.0, 10.0, &[100.0, 50.0, 300.0]);
+    assert!((b - 230.0).abs() < 1e-4, "{b}");
+    // Two wide columns share what the narrow one leaves, and the table fills its room.
+    let widths = [280.0, 90.0, 300.0, 40.0];
+    let b = column_bound(446.0, 8.0, &widths);
+    let used: f32 = widths.iter().map(|w| w.min(b)).sum::<f32>() + 3.0 * 8.0;
+    assert!((used - 446.0).abs() < 1e-3 && b > 90.0, "{b}: {used}");
+    // No room at all: a bound of nothing, never a negative one.
+    assert_eq!(column_bound(5.0, 10.0, &[50.0, 60.0]), 0.0);
+}
