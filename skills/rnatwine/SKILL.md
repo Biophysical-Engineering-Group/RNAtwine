@@ -180,6 +180,34 @@ rnatwine relax --config dimer.toml tile.dat --pdb dimer.pdb --write-dat dimer.da
 - **Strips:** a tile whose two connectors point different ways folds a head-to-tail chain
   back onto itself. `[assembly.strip] sites = ["1", "8"]` (with `copies`) joins copy k to
   k + 1 through each site in turn, both ways (the app's Strip topology).
+- **Assemblies of relaxed runs (blocks):** build in rounds, such as rings relaxed first and then
+  joined into an array. Save the first round (`relax --save ring4.rtrun`), then write a config
+  of blocks, each a saved run, and the joins between them:
+
+  ```toml
+  [assembly]
+  [[assembly.block]]
+  run = "ring4.rtrun"   # relative to the config; count = 4 makes blocks 0-3 of one run
+  count = 2
+  [[assembly.block_join]]
+  a = { block = 0, copy = 0, site = "1" }
+  b = { block = 1, copy = 0, site = "1" }
+  ```
+
+  ```bash
+  rnatwine export-pdb tile.dat start.pdb --config rings.toml --built --start   # the placed blocks
+  rnatwine relax --config rings.toml tile.dat --save rings.rtrun --pdb rings.pdb
+  ```
+
+  The blocks expand into one ordinary assembly built from the drawings (every rest drawn, each
+  block's joins and kept junction state carried, the junction-state search off); the relaxed
+  blocks only place the start. Each block is fitted rigidly so its joining halves sit in the
+  motif's slots against the blocks placed before it; a block closing a cycle is fitted to all
+  of its joins, and its fit RMS shows how far the cycle is from closing rigidly. Read the
+  `blocks` lines (each fit, each join's residual, `start overlap (the blocks' start)`). The
+  saved run file is an ordinary assembly run (`report`, `score`, `export-pdb`, the app's Open).
+  A block relaxed under another `clasp_isomer_other` or `kl_family` is refused; blocks may be
+  runs of different designs (their copies get `[[assembly.copy]] design`).
 - **Ring sizes:** `rnatwine ring-scan tile.dat --config ring.toml --sizes 3-8 --csv scan.csv`
   relaxes the config's join layout as a ring and as an open chain of each size. It prints the
   closure strain (`E_ring - E_chain`, also per copy and in kT). Each ring is the best of the

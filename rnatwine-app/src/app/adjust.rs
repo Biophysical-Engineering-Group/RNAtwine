@@ -283,7 +283,12 @@ pub(super) struct AdjustUi {
     saved_dir: Option<std::path::PathBuf>,
     /// The running relax is one this tab started: its result keeps the view and the tab.
     pub(super) relaxing: bool,
+    /// A relax held because loops have no role, and the shape it starts from once each has one.
+    held: Option<(Vec<Roleless>, Positions)>,
 }
+
+/// A loop with no role, for the tab to ask about: its key, pairs and halves' drawn distance, nm.
+type Roleless = (String, usize, f64);
 
 impl Default for AdjustUi {
     fn default() -> Self {
@@ -319,6 +324,7 @@ impl Default for AdjustUi {
             saved: None,
             saved_dir: None,
             relaxing: false,
+            held: None,
         }
     }
 }
@@ -593,6 +599,27 @@ impl RnatwineApp {
         }
     }
 
+    /// Give loop `key` `role` in the working copy's roles file (saved with the design), then
+    /// run the held relax once no loop is left without a role.
+    pub(super) fn adjust_give_role(
+        &mut self,
+        key: &str,
+        role: rnatwine_core::model::loop_roles::Role,
+    ) {
+        let Some(f) = self.files.clone() else { return };
+        let pinned = rnatwine_run::session::loop_roles(&f)
+            .and_then(|loops| adj::pin_roles(&f, &loops, Some((key, role))));
+        if let Err(e) = pinned {
+            self.adjust.error = Some(format!("{e:#}"));
+            return;
+        }
+        // The Build step's loop table reads the file again.
+        self.loops_sig = None;
+        if let Some((_, start)) = self.adjust.held.take() {
+            self.adjust_relax(start);
+        }
+    }
+
     fn adjust_relax(&mut self, start: Positions) {
         let Some(f) = self.files.clone() else { return };
         if let Err(e) = knobs::validate(&self.flags) {
@@ -600,6 +627,20 @@ impl RnatwineApp {
                 Some(format!("Not relaxed: the loaded settings are not valid ({e})"));
             return;
         }
+        // A loop with no role stops a solve: ask in the tab ([`Self::adjust_give_role`]) and
+        // relax from this shape once every loop has one.
+        if let Ok(loops) = rnatwine_run::session::loop_roles_for(&f, self.adjust.spec.as_ref()) {
+            let need: Vec<(String, usize, f64)> =
+                rnatwine_core::model::loop_roles::undecided(&loops)
+                    .iter()
+                    .map(|l| (l.key.clone(), l.bp, l.drawn_nm))
+                    .collect();
+            if !need.is_empty() {
+                self.adjust.held = Some((need, start));
+                return;
+            }
+        }
+        self.adjust.held = None;
         self.load_error = None;
         let name = f.name.clone();
         // A quick relax skips the start-up stages; a junction-state search runs them anyway.
@@ -835,7 +876,9 @@ impl RnatwineApp {
                 .to_lattice()
                 .and_then(|l| AssemblySpec::from_lattice(l).map_err(|e| e.to_string()))
                 .map(Some),
-            AssembleMode::Dendrimer => Err("Length edits work on copies, tubes and sheets.".into()),
+            AssembleMode::Dendrimer | AssembleMode::Blocks => {
+                Err("Length edits work on copies, tubes and sheets.".into())
+            }
         }
     }
 
@@ -903,16 +946,16 @@ impl RnatwineApp {
         let idle = !self.adjust.in_flight;
         let mut grow = None;
         ui.horizontal_wrapped(|ui| {
-            for (first, text) in [
-                (true, format!("+1 bp {one}, -1 bp {two}")),
-                (false, format!("-1 bp {one}, +1 bp {two}")),
+            for (first, text, hover) in [
+                (true, "Slide +1 bp", format!("+1 bp {one}, -1 bp {two}.")),
+                (false, "Slide -1 bp", format!("-1 bp {one}, +1 bp {two}.")),
             ] {
                 let why = s.blocked[usize::from(!first)].as_deref();
                 let b = ui
                     .add_enabled(idle && why.is_none(), egui::Button::new(text))
-                    .on_hover_text(
-                        "The closing pairs move with it; the pair moved keeps its bases.",
-                    )
+                    .on_hover_text(format!(
+                        "{hover} The closing pairs move with it; the pair moved keeps its bases."
+                    ))
                     .on_disabled_hover_text(why.unwrap_or("an edit is running"));
                 if b.clicked() {
                     grow = Some(first);
@@ -1007,6 +1050,25 @@ impl RnatwineApp {
                 "{} copies: an edit is made to the tile, so every copy changes with it",
                 self.adjust.copies
             ));
+        }
+        if let Some((need, _)) = self.adjust.held.clone() {
+            use rnatwine_core::model::loop_roles::Role;
+            ui.colored_label(crate::theme::warn(ui), "Not relaxed: loops with no role.");
+            let mut give = None;
+            for (key, bp, nm) in &need {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!("loop {key}: {bp} bp, halves {nm:.1} nm apart"));
+                    for role in [Role::Close, Role::Open, Role::Join] {
+                        if ui.button(role.as_str()).clicked() {
+                            give = Some((key.clone(), role));
+                        }
+                    }
+                });
+            }
+            if let Some((key, role)) = give {
+                self.adjust_give_role(&key, role);
+            }
+            ui.separator();
         }
         let tile = self.selection.map(|s| self.adjust_tile_nt(s as usize));
         let cell = self.adjust.cell.clone().filter(|c| Some(c.nt) == tile);

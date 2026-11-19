@@ -25,6 +25,9 @@ pub enum Shown {
     /// An edited design (Adjust) at the shape carried across its last edit, not relaxed;
     /// `edits` made since the design was opened.
     Edited { edits: usize },
+    /// An assembly of saved runs where its relax would start: each of `blocks` placed by the
+    /// join fit, `copies` in all.
+    Placed { blocks: usize, copies: usize },
 }
 
 /// `12345` as `12,345`.
@@ -81,6 +84,9 @@ impl Shown {
                     "EDITED ({edits} edit{}), not yet relaxed",
                     if *edits == 1 { "" } else { "s" }
                 )
+            }
+            Self::Placed { blocks, copies } => {
+                format!("BLOCKS PLACED ({blocks} blocks, {copies} copies), not yet relaxed")
             }
         };
         match self {

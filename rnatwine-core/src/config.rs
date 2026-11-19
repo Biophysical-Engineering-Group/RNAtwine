@@ -1801,8 +1801,12 @@ pub struct Config {
     /// config round-trips.
     pub constants: BTreeMap<String, f64>,
     /// The `[assembly]` block. `None` — no block — is one copy of the design with its
-    /// pseudoknots exactly as declared.
+    /// pseudoknots exactly as declared, unless `blocks` gives it.
     pub assembly: Option<crate::model::assembly::AssemblySpec>,
+    /// The `[assembly]` block given as blocks (`[[assembly.block]]`, saved runs, and
+    /// `[[assembly.block_join]]`); `assembly` is then `None`, as the flat assembly needs the
+    /// runs read ([`crate::model::blocks`]).
+    pub blocks: Option<crate::model::blocks::BlockConfig>,
     /// The `[loops]` block: roles given for this run, per loop key; see
     /// [`crate::model::loop_roles`].
     pub loops: Option<crate::model::loop_roles::Roles>,
@@ -1817,9 +1821,13 @@ impl Config {
         let p = path.as_ref();
         let text = std::fs::read_to_string(p).map_err(|e| Error::io(p, e))?;
         let mut c = Self::from_toml(&text)?;
-        // A copy's own design is named relative to the config, as the config is moved with it.
+        // A copy's own design and a block's run are named relative to the config, as the
+        // config is moved with them.
         if let (Some(a), Some(dir)) = (c.assembly.as_mut(), p.parent()) {
             a.resolve_copy_designs(dir);
+        }
+        if let (Some(b), Some(dir)) = (c.blocks.as_mut(), p.parent()) {
+            b.resolve_runs(dir);
         }
         Ok(c)
     }
@@ -1869,7 +1877,11 @@ impl Config {
             let at = a
                 .as_table()
                 .ok_or_else(|| Error::Inconsistent("[assembly] is not a table".into()))?;
-            out.assembly = Some(crate::model::assembly::AssemblySpec::from_toml(at)?);
+            if crate::model::blocks::is_block_table(at) {
+                out.blocks = Some(crate::model::blocks::BlockConfig::from_toml(at)?);
+            } else {
+                out.assembly = Some(crate::model::assembly::AssemblySpec::from_toml(at)?);
+            }
         }
         if let Some(l) = table.get("loops") {
             let lt =

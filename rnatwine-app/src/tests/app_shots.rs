@@ -95,7 +95,11 @@ fn a_design_goes_through_the_steps_and_every_page_fits_the_smallest_window() {
     s.app.assemble_started = false;
     look(&mut s, "Build, what to build");
     s.app.assemble_started = true;
-    for mode in [crate::assemble::AssembleMode::Copies, crate::assemble::AssembleMode::Lattice] {
+    for mode in [
+        crate::assemble::AssembleMode::Copies,
+        crate::assemble::AssembleMode::Lattice,
+        crate::assemble::AssembleMode::Blocks,
+    ] {
         s.app.assemble_mode = mode;
         look(&mut s, &format!("Build, {mode:?}"));
     }

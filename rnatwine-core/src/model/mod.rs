@@ -10,6 +10,7 @@ pub mod assembly;
 pub mod bending;
 pub mod bent_start;
 pub mod bkl_motif;
+pub mod blocks;
 pub mod cell_seat;
 pub mod clasp;
 pub mod duplex_join;

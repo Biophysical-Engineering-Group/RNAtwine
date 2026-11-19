@@ -21,6 +21,8 @@ pub enum AssembleMode {
     Lattice,
     /// Dendrimer growth.
     Dendrimer,
+    /// Relaxed runs as blocks of one assembly (`app/blocks_card.rs`).
+    Blocks,
 }
 
 /// The tube/sheet setup.
@@ -929,7 +931,7 @@ pub fn start_screen(
     }
     crate::theme::section(ui, "Set one up");
     // One card for each kind of build, its description saying what is relaxed.
-    let kinds: [Choice; 3] = [
+    let kinds: [Choice; 4] = [
         (
             AssembleMode::Copies,
             true,
@@ -950,6 +952,13 @@ pub fn start_screen(
             "Tube or sheet",
             "A checkerboard lattice of this tile, joined through two connector sites: rolled \
              into a closed tube, or laid flat as an open sheet.",
+        ),
+        (
+            AssembleMode::Blocks,
+            false,
+            "From runs",
+            "Relaxed runs as blocks of one larger assembly, each placed by a rigid fit at its \
+             joins. It relaxes on the drawing's rests; the runs give only the start.",
         ),
     ];
     for (mode, alone, title, blurb) in kinds {

@@ -117,6 +117,11 @@ pub fn read_setup(p: &Path) -> Result<Config> {
 /// ones: the line under a saved setup's name.
 #[must_use]
 pub fn describe(cfg: &Config) -> (String, usize) {
+    let moved = crate::knobs::diff_from_adopted(&cfg.flags).len();
+    if let Some(b) = &cfg.blocks {
+        let n: usize = b.blocks.iter().map(|e| e.count).sum();
+        return (format!("{n} block(s) from saved runs, {} block join(s)", b.joins.len()), moved);
+    }
     let what = match &cfg.assembly {
         None => "single tile".to_string(),
         Some(a) => match &a.lattice {
@@ -151,7 +156,7 @@ pub fn describe(cfg: &Config) -> (String, usize) {
             }
         },
     };
-    (what, crate::knobs::diff_from_adopted(&cfg.flags).len())
+    (what, moved)
 }
 
 #[cfg(test)]

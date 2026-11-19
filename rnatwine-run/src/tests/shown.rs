@@ -67,6 +67,7 @@ fn no_label_shouts_a_negation_or_names_an_iterate() {
         Shown::Live { n_iter: 9, drawn: false, phase: "final relax".into() },
         Shown::Stopped { n_iter: 9, why: "failed".into() },
         Shown::Edited { edits: 2 },
+        Shown::Placed { blocks: 4, copies: 16 },
     ];
     for s in all {
         let t = s.label("b");
@@ -74,4 +75,11 @@ fn no_label_shouts_a_negation_or_names_an_iterate() {
             assert!(!t.contains(word), "{word:?} in {t:?}");
         }
     }
+}
+
+#[test]
+fn blocks_placed_name_their_blocks_and_copies_and_are_drawn_as_a_start() {
+    let p = Shown::Placed { blocks: 4, copies: 16 };
+    assert_eq!(p.label("a"), "BLOCKS PLACED (4 blocks, 16 copies), not yet relaxed");
+    assert!(!p.provisional());
 }

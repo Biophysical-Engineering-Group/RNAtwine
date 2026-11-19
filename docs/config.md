@@ -16,7 +16,7 @@ Five top-level tables are accepted (`config::SECTIONS`), and any other is refuse
 | `[flags]` | flag overrides, applied on top of the adopted flag set |
 | `[constants]` | dotted-path compiled constants, checked against the compiled value |
 | `[run]` | `designs`, `out`, `trials`, `workers` |
-| `[assembly]` | copies or a lattice instead of one tile ([assembly.md](assembly.md)) |
+| `[assembly]` | copies or a lattice instead of one tile, or blocks: saved runs joined into one assembly ([assembly.md](assembly.md)) |
 | `[loops]` | kissing-loop roles per loop key ([assembly.md](assembly.md#kissing-loop-roles)) |
 
 **Every config starts from the adopted flags.** `Flags::adopted()` is `Flags::default()`

@@ -643,6 +643,108 @@ steps = [474, 505, 542, 566]   # the four strand steps, by the 0-based 5' nucleo
 turn = 1                       # optional; 1 (the default) or -1
 ```
 
+## Assemblies of relaxed runs: blocks
+
+An assembly can be built in rounds: relax a ring, then join several relaxed rings into one
+array. A config names saved runs as **blocks**, and **block joins** pair a site of one block's
+copy with a site of another block's copy:
+
+```toml
+[assembly]
+[[assembly.block]]
+run = "ring4.rtrun"      # a saved run (relax --save); relative to this config's folder
+count = 2                # the run used twice: blocks 0 and 1
+
+[[assembly.block_join]]  # one interface through loop "1", both ways
+a = { block = 0, copy = 0, site = "1" }
+b = { block = 1, copy = 0, site = "1" }
+[[assembly.block_join]]
+a = { block = 1, copy = 0, site = "1" }
+b = { block = 0, copy = 0, site = "1" }
+```
+
+Blocks are numbered in entry order, `count` (default 1) per entry. `a` supplies the forward
+half of its loop and `b` the reverse half, as in `[[assembly.join]]`. `rnatwine relax --config`
+relaxes it, and `export-pdb --built --start --config` writes where that relax begins (plain
+`--built`: the build's own placement). Every other command refuses a config of blocks and reads
+the run file the relax saves.
+
+**One assembly, built from the drawings.** The blocks expand into one flat assembly
+(`model::blocks::expand`). Block `b`'s copy `k` becomes copy `first(b) + k`, the copies
+numbered block by block. Every block's own joins and `[[assembly.copy]]` tables move with its
+copies, and the block joins are added. The assembly is then built as any assembly is: each copy
+cut from the drawn tile, every rest the drawing's, each block join caged on its motif. A strain
+a block's run held (a ring closed against its tiles' preferred angle) is in its coordinates
+only, so the model never rests on it, unlike an assembly imported from an exported PDB. The
+blocks supply the start and nothing else.
+
+**Junction state.** A pivot names the strand steps of one tile, and the build pivots the tile
+before the copies are cut, so every copy of a design is in one stacking state. The blocks of the
+run's design must have kept the same pivots, which the assembly takes unchanged; a block of
+another design must be in the drawn state. The junction-state search is off for an assembly of
+blocks (`assembly_junction_states = "off"`, with a notice), so each block keeps the state its
+run chose.
+
+**Designs, flags and roles.**
+
+- The design given on the command line is the run's design. A block whose run is of another
+  design (compared by file) gives each of its copies an `[[assembly.copy]] design`, under the
+  rules for copies of different designs above. At least one block must be of the run's design.
+- The run's flags are the config's, as for any run. A block relaxed under another
+  `clasp_isomer_other` or `kl_family` is refused (`blocks::SHAPING_FLAGS`), because its copies
+  would start in a shape the run's model does not describe. Any other flag that differs is
+  listed in a notice.
+- The loop roles are the config's (`[loops]`, `--role`) when it gives any. Otherwise they are
+  the roles the blocks' runs were given, which must agree.
+
+**Placement** (`model::blocks::place_blocks`). Block 0 stays where its run left it, to the bit.
+The placement walk then places one block at a time, as it places copies. It takes the
+lowest-numbered unplaced block joined to the placed ones and fits it rigidly. The fit is least
+squares over every block join to the placed blocks: the block's receiving halves, as relaxed,
+are fitted onto the slots the join's motif gives against their partner halves, as relaxed and
+placed. This is the join fit of the walk (`AssemblyPlan::join_geoms`), each half's indices
+shifted to its place in its block. A block closing a cycle, such as the fourth ring of a 2x2
+array, is fitted to all of its joins at once. Its fit RMS then measures how far the cycle fails
+to close with every block rigid. The report gives:
+
+- each block's fit (RMS from the motif's slots, and turn and rise from the block it was reached
+  from)
+- each block join's RMS from its slot and its pairs' mean and worst separation against the
+  motif's rest
+- `start overlap (the blocks' start):`, the copies of different blocks placed through each
+  other. No clearance moves a block.
+
+**The relax.** The placed coordinates are a supplied start, as for `relax --start`, so the
+facing offsets, the ring starts and the bent-copy start do not run. The phase gate reads that
+start, so a block join left apart starts on its rungs. A supplied start skips the schedule only
+when its gradient under the final model is within the solver's stop. A block join is never at
+its rest when placed, so the schedule runs; the report says so whenever it is skipped.
+
+**The run file** records the flat assembly (copies, joins, per-copy designs, pivots) and the
+flags with the search off, so `report`, `score`, `export-pdb` and the app's Open read it as any
+run. It does not name the block runs. The relax prints them, each with an FNV-1a digest, in its
+`start` line, which `--write-dat` also writes to the `.dat`'s provenance sidecar.
+
+Refused before anything is built, each naming the block:
+
+- a block entry beside a flat assembly key (`copies`, `join`, `lattice`, `strip`, `copy`,
+  `pivot`), an unknown key, a `count` below 1, block joins with no block
+- a block join naming a block, copy or site the block does not have, or one block at both ends
+- a loop half that a join inside the block, or another block join, already takes
+- blocks not all joined into one assembly
+- blocks of the run's design in different junction states, or a block of another design in a
+  pivoted one, or no block of the run's design
+- a block relaxed under another value of a flag in `SHAPING_FLAGS`, or blocks given different
+  loop roles when the run gives none
+- `--start` together with blocks
+
+*For a caller holding runs in memory* (the app): `rnatwine_run::blocks::assemble_blocks` takes
+the run's design, its flags, and `BlockRun`s (`BlockRun::load` for a saved run, or a finished
+solve's `Solved::to_runfile`) with the block joins. It returns a `BlockStart`: the flat spec,
+the flags, the roles, the start, the placement and its report lines. Relax it with
+`SolveHandle::spawn_assembled_from(files with those roles, flags, reference, spec, start)`. The
+app's Build > From runs card does this ([app.md](app.md#the-build-step)).
+
 ## Refusals
 
 Read at config load, so a contradictory block never reaches a solve:

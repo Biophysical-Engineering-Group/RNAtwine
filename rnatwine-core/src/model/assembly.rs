@@ -1092,6 +1092,9 @@ pub struct AssemblyPlan {
     /// The copies that carry letters of their own (`[[assembly.copy]] sequence`), by copy: what
     /// the atomistic export writes for them in place of the design's.
     pub copy_sequences: BTreeMap<usize, Vec<char>>,
+    /// Every join's fit, in the joins' canonical order: the halves and the motif rows the walk
+    /// seats one copy on another by. What a placement of relaxed blocks reads.
+    pub join_geoms: Vec<JoinGeom>,
 }
 
 impl AssemblyPlan {
@@ -1895,6 +1898,7 @@ pub fn replicate(
         unstacked_loops: unstacked_loops.clone(),
         palindromic_sites,
         copy_sequences,
+        join_geoms: geoms,
     };
 
     let inputs = CaseInputs {
@@ -2076,29 +2080,31 @@ fn unit(v: Vec3) -> Vec3 {
     [v[0] / n, v[1] / n, v[2] / n]
 }
 
-/// One join reduced to what the placement reads. Halves are in pair-index order and BASE
-/// indices (`fwd[t]` pairs `rev[t]`, the motif's `I(t)` and `J(t)`); `fwd` is the join's
-/// `a` end as declared.
-struct JoinGeom {
+/// One join reduced to what the placement reads: the join fit. Halves are in pair-index order
+/// and BASE indices (`fwd[t]` pairs `rev[t]`, the motif's `I(t)` and `J(t)`); `fwd` is the
+/// join's `a` end as declared. Base indices number the copy's own design, so a caller placing
+/// larger units (`model::blocks`) shifts them by the copy's place in its unit.
+#[derive(Debug, Clone, PartialEq)]
+pub struct JoinGeom {
     /// The key the assembled loop carries, as [`JoinPlan::key`] spells it.
-    key: String,
+    pub key: String,
     /// Copy owning the donating (forward) half.
-    donor: usize,
+    pub donor: usize,
     /// Copy owning the receiving (reverse) half.
-    receiver: usize,
+    pub receiver: usize,
     /// Donating-half nucleotides, base indices, pair index ascending.
-    fwd: Vec<usize>,
+    pub fwd: Vec<usize>,
     /// Receiving-half nucleotides, base indices, same order.
-    rev: Vec<usize>,
+    pub rev: Vec<usize>,
     /// Motif rows for the donating half, in the motif's own frame, nm.
-    tpl_fwd: Vec<Vec3>,
+    pub tpl_fwd: Vec<Vec3>,
     /// Motif rows for the receiving half, in the SAME frame — this is the statement of
     /// where a partner loop sits relative to a donor loop.
-    tpl_rev: Vec<Vec3>,
+    pub tpl_rev: Vec<Vec3>,
     /// What that motif rests a pair of this loop at, nm.
-    rung_nm: f64,
+    pub rung_nm: f64,
     /// The library entry the rows came from.
-    source: &'static str,
+    pub source: &'static str,
 }
 
 /// The hairpin half of each join that is a branched kissing loop, read as the build reads one
@@ -2456,13 +2462,13 @@ fn swing_plan(
 }
 
 /// Where every copy sits, and what the construction measured on the way.
-struct Placement {
-    poses: Vec<(Mat3, Vec3)>,
-    placement: Vec<PlacedCopy>,
-    closure: Vec<ClosureResidual>,
-    placed_rung_nm: f64,
-    motif_sources: Vec<String>,
-    notices: Vec<String>,
+pub(crate) struct Placement {
+    pub(crate) poses: Vec<(Mat3, Vec3)>,
+    pub(crate) placement: Vec<PlacedCopy>,
+    pub(crate) closure: Vec<ClosureResidual>,
+    pub(crate) placed_rung_nm: f64,
+    pub(crate) motif_sources: Vec<String>,
+    pub(crate) notices: Vec<String>,
 }
 
 /// Place the copies by walking the join graph, one step at a time.
@@ -2474,7 +2480,7 @@ struct Placement {
 /// graph, whatever order the joins were declared in. Every join from the new copy to a placed
 /// copy is fitted together. Joins between two placed copies are measured (the closure); an
 /// unreached component is offset clear.
-fn place_copies(tpl: &[&Positions], geoms: &[JoinGeom]) -> Result<Placement> {
+pub(crate) fn place_copies(tpl: &[&Positions], geoms: &[JoinGeom]) -> Result<Placement> {
     const IDENTITY: Mat3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
     let copies = tpl.len();
     let mut poses: Vec<Option<(Mat3, Vec3)>> = vec![None; copies];
@@ -2734,7 +2740,7 @@ fn ring_placement(
 /// The half `anchor_copy` does not own, and where the motif puts it: `(source, target)`,
 /// the moving copy's own loop sites and the motif's other half superposed on the anchored
 /// loop. A rigid fit of one onto the other is the placement.
-fn slot(
+pub(crate) fn slot(
     tpl: &[&Positions],
     g: &JoinGeom,
     anchor_copy: usize,
@@ -2752,7 +2758,7 @@ fn slot(
 }
 
 /// `pose` applied to a point.
-fn apply(pose: (Mat3, Vec3), p: Vec3) -> Vec3 {
+pub(crate) fn apply(pose: (Mat3, Vec3), p: Vec3) -> Vec3 {
     add(mat_vec(&pose.0, p), pose.1)
 }
 
@@ -2768,7 +2774,7 @@ fn turn_of(r: &Mat3) -> f64 {
 
 /// Turn and rise of the transform carrying pose `a` onto pose `b`; the rise is the translation
 /// along the rotation's own axis (the screw pitch), zero for a planar placement.
-fn screw(a: (Mat3, Vec3), b: (Mat3, Vec3)) -> (f64, f64) {
+pub(crate) fn screw(a: (Mat3, Vec3), b: (Mat3, Vec3)) -> (f64, f64) {
     let rel = matmul(&b.0, &transpose(&a.0));
     let tr = sub(b.1, mat_vec(&rel, a.1));
     let rise = rotation_axis(&rel).map_or(0.0, |u| dot(u, tr));
@@ -2776,7 +2782,7 @@ fn screw(a: (Mat3, Vec3), b: (Mat3, Vec3)) -> (f64, f64) {
 }
 
 /// RMS distance from `src` mapped by `(rot, tr)` to `dst`.
-fn rmsd(src: &[Vec3], dst: &[Vec3], rot: &Mat3, tr: Vec3) -> f64 {
+pub(crate) fn rmsd(src: &[Vec3], dst: &[Vec3], rot: &Mat3, tr: Vec3) -> f64 {
     if src.is_empty() {
         return f64::NAN;
     }

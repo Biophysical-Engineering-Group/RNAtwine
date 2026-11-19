@@ -96,3 +96,13 @@ fn a_lattice_setup_is_written_as_the_lattice_and_reloads_the_same() {
     assert!(alone.assembly.is_none());
     assert_eq!(describe(&alone), ("single tile".to_string(), 0));
 }
+
+#[test]
+fn a_config_of_blocks_is_described_by_its_blocks_and_block_joins() {
+    let text =
+        "[flags]\naxis_bend = false\n\n[[assembly.block]]\nrun = \"ring.rtrun\"\ncount = 4\n\n\
+                [[assembly.block_join]]\na = { block = 0, copy = 0, site = \"1\" }\n\
+                b = { block = 1, copy = 0, site = \"1\" }\n";
+    let c = Config::from_toml(text).expect("a config of blocks");
+    assert_eq!(describe(&c), ("4 block(s) from saved runs, 1 block join(s)".to_string(), 1));
+}

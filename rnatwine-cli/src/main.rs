@@ -228,7 +228,9 @@ enum Command {
         /// Any file of the design.
         design: PathBuf,
         /// Run config (TOML, `configs/adopted.toml`'s schema). Omitted uses the
-        /// adopted flags compiled in.
+        /// adopted flags compiled in. An `[assembly]` given as blocks (`[[assembly.block]]`
+        /// saved runs and `[[assembly.block_join]]`) relaxes them as one assembly from where
+        /// the join fit places each block.
         #[arg(long)]
         config: Option<PathBuf>,
         /// Override one flag: `--set key=value`, repeatable. Applied on top of
@@ -1449,7 +1451,50 @@ fn loops_cmd(
 fn load_assembly(config: Option<&Path>) -> Result<Option<AssemblySpec>> {
     let Some(p) = config else { return Ok(None) };
     let c = Config::load(p).with_context(|| format!("reading {}", p.display()))?;
+    if c.blocks.is_some() {
+        bail!(
+            "{} builds its assembly from blocks (saved runs, [[assembly.block]]): `relax` and \
+             `export-pdb` read such a config, and every other command reads the run file a relax \
+             of it saves (--save)",
+            p.display()
+        );
+    }
     Ok(c.assembly)
+}
+
+/// A config given as blocks (`[[assembly.block]]`): its runs read, expanded into one assembly
+/// of `files` and each block placed by the join fit, the placement printed. The loop roles the
+/// assembly takes go onto `files`. Also the `start` line naming every run and its digest.
+/// `None` for any other config.
+fn block_start(
+    config: Option<&Path>,
+    files: &mut DesignFiles,
+    flags: &Flags,
+    refs: Option<&(PathBuf, PathBuf)>,
+) -> Result<Option<(rnatwine_run::blocks::BlockStart, String)>> {
+    let Some(p) = config else { return Ok(None) };
+    let c = Config::load(p).with_context(|| format!("reading {}", p.display()))?;
+    let Some(cfg) = c.blocks else { return Ok(None) };
+    let bs = rnatwine_run::blocks::assemble_config(files, flags, refs, &cfg)?;
+    files.roles.clone_from(&bs.roles);
+    for l in bs.lines() {
+        println!("blocks            {l}");
+    }
+    let mut runs = Vec::new();
+    for b in &cfg.blocks {
+        runs.push(format!(
+            "{} x{} (FNV-1a {})",
+            b.run.display(),
+            b.count,
+            session::file_digest(&b.run)?
+        ));
+    }
+    let line = format!(
+        "start             the blocks placed by the join fit ({} nt): {}",
+        bs.start.len(),
+        runs.join(", ")
+    );
+    Ok(Some((bs, line)))
 }
 
 /// Apply `key=value` overrides through `Flags::from_toml`, the same validated
@@ -1808,25 +1853,40 @@ fn relax(
     if source_numbering && pdb.is_none() {
         bail!("--source-numbering applies to the --pdb export; give --pdb too");
     }
-    let files = design_files(design, config, roles)?;
-    let flags = load_flags(config, set)?;
-    let assembly = load_assembly(config)?;
+    let mut files = design_files(design, config, roles)?;
+    let mut flags = load_flags(config, set)?;
     let refs = reference_pair(reference)?;
+    // Blocks supply the start, so a start of its own is refused.
+    let blocks = block_start(config, &mut files, &flags, refs.as_ref())?;
+    if blocks.is_some() && start.is_some() {
+        bail!("--start with a config of blocks: the blocks are the start; give one or the other");
+    }
+    let assembly = match &blocks {
+        Some((b, _)) => {
+            flags = b.flags.clone();
+            Some(b.spec.clone())
+        }
+        None => load_assembly(config)?,
+    };
 
     print_arm(&flags);
     if let Some(w) = rnatwine_run::import::untrustworthy_input(&files.dat) {
         println!("input             {w}");
     }
 
-    let start_pos = start.map(session::read_coords_nm).transpose()?;
-    let start_line = match start {
-        Some(p) => Some(format!(
-            "start             {} ({} nt, FNV-1a {})",
-            p.display(),
-            start_pos.as_ref().map_or(0, |s| s.len()),
-            session::file_digest(p)?
-        )),
-        None => None,
+    let (start_pos, start_line) = match (&blocks, start) {
+        (Some((b, line)), _) => (Some(b.start.clone()), Some(line.clone())),
+        (None, Some(p)) => {
+            let pos = session::read_coords_nm(p)?;
+            let line = format!(
+                "start             {} ({} nt, FNV-1a {})",
+                p.display(),
+                pos.len(),
+                session::file_digest(p)?
+            );
+            (Some(pos), Some(line))
+        }
+        (None, None) => (None, None),
     };
     if let Some(s) = &start_pos {
         print_start_handedness(&session::start_handedness(
@@ -2456,6 +2516,10 @@ fn adjust_cmd(
     adjust::copy_roles(&files, out, &name)?;
     let mut work = DesignFiles::discover(&out.join(format!("{name}.dat")))?;
     work.roles.clone_from(&files.roles);
+    // Every loop keeps the role in force now, whatever an edit does to its drawn halves.
+    if let Ok(loops) = session::loop_roles(&files) {
+        adjust::pin_roles(&work, &loops, None)?;
+    }
     println!("design            {} ({n0} nt), working copy in {}", files.name, out.display());
 
     let mut current = None;
@@ -2665,10 +2729,19 @@ fn export_pdb(
         return Ok(());
     }
 
-    let files = design_files(design, config, roles)?;
-    let flags = load_flags(config, set)?;
-    let assembly = load_assembly(config)?;
+    let mut files = design_files(design, config, roles)?;
+    let mut flags = load_flags(config, set)?;
     let refs = reference_pair(reference)?;
+    let blocks = block_start(config, &mut files, &flags, refs.as_ref())?;
+    let assembly = match &blocks {
+        Some((b, _)) => {
+            flags = b.flags.clone();
+            Some(b.spec.clone())
+        }
+        None => load_assembly(config)?,
+    };
+    // An assembly of blocks starts where the blocks were placed.
+    let block_pos = blocks.as_ref().map(|(b, _)| &b.start);
     print_arm(&flags);
 
     match geometry {
@@ -2677,7 +2750,9 @@ fn export_pdb(
             // relaxed share one entry point safely.
             let (case, what) = if start {
                 let case = rebuild_case_started(&files, &flags, refs.as_ref(), assembly.as_ref())?;
-                let what = if case.assembly.as_ref().is_some_and(|a| a.start_nm.is_some()) {
+                let what = if block_pos.is_some() {
+                    "the blocks placed by the join fit, where the relax begins; not relaxed"
+                } else if case.assembly.as_ref().is_some_and(|a| a.start_nm.is_some()) {
                     "the assembly's start, where the relax begins; not relaxed"
                 } else {
                     "built geometry, not relaxed: this build starts from it"
@@ -2687,13 +2762,14 @@ fn export_pdb(
                 let case = rebuild_case(&files, &flags, refs.as_ref(), assembly.as_ref())?;
                 (case, "built geometry, not relaxed")
             };
-            let pos = if start {
-                case.assembly
+            let pos = match (start, block_pos) {
+                (true, Some(b)) => b.clone(),
+                (true, None) => case
+                    .assembly
                     .as_ref()
                     .and_then(|a| a.start_nm.clone())
-                    .unwrap_or_else(|| case.pos_built.clone())
-            } else {
-                case.pos_built.clone()
+                    .unwrap_or_else(|| case.pos_built.clone()),
+                (false, _) => case.pos_built.clone(),
             };
             let e = session::export_pdb(&files, &case, &pos, &flags, out)?;
             if source_numbering {
@@ -2701,7 +2777,8 @@ fn export_pdb(
             }
             println!("{} ({what})", files.name);
             print_provisional(&files, assembly.as_ref())?;
-            if start {
+            // The build's notices describe its own placement, which blocks do not start from.
+            if start && block_pos.is_none() {
                 if let Some(a) = &case.assembly {
                     for n in &a.notices {
                         println!("  {n}");
@@ -2720,11 +2797,12 @@ fn export_pdb(
             dump_stack_fit(stack_fit_csv, &e)?;
         }
         Geometry::Relaxed => {
-            let solved = session::solve_with_progress(
+            let solved = session::solve_with_progress_from(
                 &files,
                 &flags,
                 refs.as_ref(),
                 assembly.as_ref(),
+                block_pos,
                 PROGRESS_EVERY_S,
             )?;
             print_report(

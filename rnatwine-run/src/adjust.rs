@@ -1121,16 +1121,63 @@ pub fn design_json(files: &DesignFiles) -> Result<PathBuf> {
     Ok(j)
 }
 
-/// The working copy in `dir` as a design, with `origin`'s loop roles, its saved roles file
-/// copied beside it so the drawing's loop choices carry over.
+/// The working copy in `dir` as a design, with `origin`'s given roles and every loop's role in
+/// force on `origin` written beside it ([`pin_roles`]). A length edit can move a loop's halves
+/// apart in the drawing (the misfit goes into the loops), which under the default rule would
+/// turn a loop drawn closed into one with no role; pinned, it keeps the role it had.
+///
+/// `origin`'s roles are pinned only when they read; a design whose roles do not read gets
+/// its copied roles file, and the solve says what is wrong with it.
 ///
 /// # Errors
-/// When the working copy's files are missing.
+/// When the working copy's files are missing, or the pinned roles cannot be written.
 pub fn working_files(origin: &DesignFiles, dir: &Path) -> Result<DesignFiles> {
     copy_roles(origin, dir, &origin.name)?;
     let mut f = DesignFiles::discover(&dir.join(format!("{}.dat", origin.name)))?;
     f.roles.clone_from(&origin.roles);
+    if let Ok(loops) = crate::session::loop_roles(origin) {
+        pin_roles(&f, &loops, None)?;
+    }
     Ok(f)
+}
+
+/// Write `files`' roles file with every loop of `loops` that has a role (not one an assembly
+/// joins by default), and `set` on top when given: the roles the Edit step keeps through its
+/// edits. Nothing is written when no loop has a role and none is set.
+///
+/// # Errors
+/// When the file cannot be written.
+pub fn pin_roles(
+    files: &DesignFiles,
+    loops: &[rnatwine_core::model::loop_roles::LoopInfo],
+    set: Option<(&str, rnatwine_core::model::loop_roles::Role)>,
+) -> Result<()> {
+    use rnatwine_core::model::loop_roles::Source;
+    let mut rows: Vec<(String, &'static str, f64)> = Vec::new();
+    for l in loops {
+        let role = match set {
+            Some((k, r)) if k == l.key => r,
+            _ if matches!(l.source, Source::Undecided | Source::Joined) => continue,
+            _ => l.role,
+        };
+        rows.push((l.key.clone(), role.as_str(), l.drawn_nm));
+    }
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let mut s = format!(
+        "# Kissing-loop roles for {}, written by RNAtwine's Edit step: every loop's role in\n\
+         # force when editing began (and any given since), kept through length edits.\n\
+         # close: the halves pair with each other on the tile. open: left free.\n\
+         # join: a connector to another copy (free on a lone tile).\n[loops]\n",
+        files.name
+    );
+    for (key, role, nm) in rows {
+        s.push_str(&format!("{key:?} = \"{role}\"   # halves drawn {nm:.1} nm apart\n"));
+    }
+    let p = crate::session::roles_path(files);
+    std::fs::write(&p, s).with_context(|| format!("writing {}", p.display()))?;
+    Ok(())
 }
 
 /// Copy `origin`'s saved loop roles (`<name>.loops.toml`) into `dir` as `name`'s, if it has

@@ -36,6 +36,7 @@ use rnatwine_run::session::{
 use rnatwine_run::shown::Shown;
 
 mod adjust;
+mod blocks_card;
 mod compare;
 mod nt_card;
 mod runs;
@@ -427,6 +428,8 @@ pub struct RnatwineApp {
     /// Each run's run file, an earlier run's case rebuilt for its exports, a run file being
     /// reopened ([`runs`]).
     runs: runs::RunsState,
+    /// The Build step's From runs card: blocks, block joins, placement ([`blocks_card`]).
+    blocks: blocks_card::BlocksCard,
     /// The Settings window is open.
     settings_open: bool,
     /// The flags and loop roles the drawing on screen was built under ([`Self::drawing_sig`]).
@@ -733,6 +736,7 @@ impl RnatwineApp {
             turntable_dps: TURNTABLE_DPS,
             camera_dialog: false,
             runs: runs::RunsState::default(),
+            blocks: blocks_card::BlocksCard::default(),
             settings_open: false,
             drawn_under: String::new(),
             redraw_at: None,
@@ -1285,9 +1289,10 @@ impl RnatwineApp {
             None => {
                 if let Some(p) = last {
                     let now = format!("iteration {}", p.n_iter);
-                    self.status = match search {
-                        Some(s) => format!("{}  |  {now}", s.line()),
-                        None => format!("relaxing: {now}"),
+                    self.status = match (search, &self.blocks.relaxing) {
+                        (Some(s), _) => format!("{}  |  {now}", s.line()),
+                        (None, Some(what)) => format!("{what}: {now}"),
+                        (None, None) => format!("relaxing: {now}"),
                     };
                 }
                 self.live_update();
@@ -1614,7 +1619,11 @@ impl RnatwineApp {
     fn tile_nt(&self) -> Option<usize> {
         let n = self.loaded.as_ref()?.scene.n_nt;
         let copies = match &self.shown {
-            Some(Shown::Relaxed { copies, .. } | Shown::RelaxStart { copies, .. }) => *copies,
+            Some(
+                Shown::Relaxed { copies, .. }
+                | Shown::RelaxStart { copies, .. }
+                | Shown::Placed { copies, .. },
+            ) => *copies,
             Some(Shown::Edited { .. }) => self.adjust.copies,
             _ => 1,
         };
@@ -1630,6 +1639,7 @@ impl RnatwineApp {
             AssembleMode::Copies => self.assembly.spec.as_ref().map_or(1, |s| s.copies),
             AssembleMode::Lattice => self.lattice_ui.rows * self.lattice_ui.length,
             AssembleMode::Dendrimer => return None,
+            AssembleMode::Blocks => self.blocks.n_copies(),
         };
         let nt = self.tile_nt()? * tiles.max(1);
         let what = self.relax_label();
@@ -2099,6 +2109,7 @@ impl RnatwineApp {
                 AssembleMode::Copies => "Dimer, ring or chain",
                 AssembleMode::Lattice => "Tube or sheet",
                 AssembleMode::Dendrimer => "Dendrimer growth",
+                AssembleMode::Blocks => "From runs",
             };
             let pal = theme::of(ui);
             ui.label(RichText::new(title).heading().strong().color(pal.text_strong));
@@ -2111,6 +2122,10 @@ impl RnatwineApp {
                 .map(|_| ())
                 .map_err(|_| "The lattice settings are not valid yet."),
             AssembleMode::Copies => Ok(()),
+            AssembleMode::Blocks if self.blocks.entries.is_empty() => {
+                Err("Add a run as a block first.")
+            }
+            AssembleMode::Blocks => Ok(()),
         };
         if let Some(c) = crate::assemble::setups_row(ui, &saved, &mut self.setup_name, can_save) {
             self.apply_start_choice(c);
@@ -2123,6 +2138,7 @@ impl RnatwineApp {
         let busy = self.job.is_some();
         match self.assemble_mode {
             AssembleMode::Copies => self.assembly_panel(ui),
+            AssembleMode::Blocks => self.blocks_panel(ui),
             AssembleMode::Lattice => {
                 let sites: Vec<String> =
                     self.assembly.connectors.iter().map(|c| c.key.clone()).collect();
@@ -2484,6 +2500,7 @@ impl RnatwineApp {
             }
             AssembleMode::Copies => self.assembly.spec.clone(),
             AssembleMode::Dendrimer => None,
+            AssembleMode::Blocks => self.blocks_spec(),
         }
     }
 
@@ -2823,7 +2840,8 @@ impl RnatwineApp {
         if wide(ui, self.files.is_some(), b)
             .on_disabled_hover_text("Open a design first.")
             .on_hover_text(
-                "Relax what this page is set up for: the tile alone, copies, or a tube or sheet.",
+                "Relax what this page is set up for: the tile alone, copies, a tube or sheet, \
+                 or blocks from runs.",
             )
             .clicked()
         {
@@ -2844,6 +2862,7 @@ impl RnatwineApp {
                 )
             }
             AssembleMode::Dendrimer => "Grow dendrimer".to_string(),
+            AssembleMode::Blocks => self.blocks_relax_label(),
             AssembleMode::Copies => match &self.assembly.spec {
                 None => "Relax tile".to_string(),
                 Some(s) => format!("Relax {} copies", s.copies),
@@ -2877,6 +2896,7 @@ impl RnatwineApp {
                 self.start_growth();
             }
             AssembleMode::Copies => self.start_solve(),
+            AssembleMode::Blocks => self.start_blocks_relax(),
         }
     }
 
@@ -3033,6 +3053,7 @@ impl RnatwineApp {
         self.dendrimer = crate::assemble::DendrimerUi::default();
         self.loop_ui = crate::assemble::LoopTableUi::default();
         self.assemble_started = false;
+        self.blocks.forget_design();
         self.loops.clear();
         self.loops_sig = None;
         self.loops_error = None;
@@ -3065,13 +3086,17 @@ impl RnatwineApp {
     /// What the model on screen depends on beyond the design itself (flags, loop roles, the
     /// assembly set up) as one comparable string, so the view can say when it is out of date.
     fn settings_sig(&self) -> String {
-        format!(
+        let mut s = format!(
             "{}|{:?}|{:?}|{:?}",
             knobs::to_config_toml(&self.flags),
             self.files.as_ref().map(|f| &f.roles),
             self.assemble_mode,
             self.assembly.spec
-        )
+        );
+        if self.assemble_mode == crate::assemble::AssembleMode::Blocks {
+            s.push_str(&self.blocks.setup_sig());
+        }
+        s
     }
 
     /// Draw the running relax's latest snapshot, at most four times a second. An iterate that
@@ -3226,6 +3251,9 @@ impl RnatwineApp {
                 }
             }
             StartChoice::Load(p) => self.load_config_from(&p),
+            StartChoice::Save(name) if self.assemble_mode == AssembleMode::Blocks => {
+                self.save_blocks_setup(&name);
+            }
             StartChoice::Save(name) => {
                 let Some(f) = self.files.clone() else { return };
                 let spec = if self.assemble_mode == AssembleMode::Lattice {
@@ -3274,6 +3302,10 @@ impl RnatwineApp {
         let p = p.to_path_buf();
         match Config::load(&p) {
             Ok(mut c) => {
+                if let Some(b) = c.blocks.take() {
+                    self.load_block_config(c, b, &p);
+                    return;
+                }
                 if let Some(l) = c.assembly.as_ref().and_then(|a| a.lattice.clone()) {
                     self.lattice_ui = crate::assemble::LatticeUi::from_lattice(&l);
                     self.assemble_mode = crate::assemble::AssembleMode::Lattice;
@@ -4347,6 +4379,7 @@ impl RnatwineApp {
             _ if self.job.is_some() => Some("A relax is running."),
             Some(Shown::Relaxed { .. } | Shown::RelaxStart { .. }) => None,
             Some(Shown::Edited { .. }) => Some("The edited design, not relaxed since its edit."),
+            Some(Shown::Placed { .. }) => Some("The blocks as placed, before any relax."),
             Some(Shown::Stopped { .. }) => Some("The relax stopped without a result."),
             _ => Some("Relax the design to compare it with the drawing."),
         };
@@ -5043,6 +5076,7 @@ impl eframe::App for RnatwineApp {
         self.track_gauge();
         self.poll_atomistic();
         self.poll_drawing();
+        self.poll_blocks();
         self.follow_drawing(root.ctx());
         self.shortcuts(root.ctx());
         self.poll_adjust();

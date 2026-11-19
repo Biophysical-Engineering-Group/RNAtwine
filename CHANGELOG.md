@@ -6,6 +6,27 @@ CI and publishes the wheels (`.github/workflows/`).
 
 ## Unreleased
 
+- **Assemblies of relaxed runs (blocks).** A config can build its assembly from saved runs:
+  `[[assembly.block]] run = "ring4.rtrun"` (`count = N` uses it N times) and
+  `[[assembly.block_join]]` with `a`/`b` = `{ block, copy, site }`. The blocks expand into one
+  ordinary assembly (copies numbered block by block, each block's joins and kept junction state
+  carried, the copies of a block of another design cut from that design), built from the
+  drawings with the junction-state search off, so the relaxed blocks supply only the start.
+  Each block is fitted rigidly at its joins against the blocks placed before it; a block closing
+  a cycle is fitted to all its joins at once. The report gives each fit's RMS, each block join's
+  residual and the start overlap. `rnatwine relax --config` and `export-pdb --built --start
+  --config` read such a config; the saved run file is an ordinary assembly run.
+- **Build > From runs.** The same in the app: blocks from this session's runs or `.rtrun` files,
+  joins between blocks offered from each block's open sites (*both ways* for a site joined to
+  itself), **Place** draws the placed start with its fits, **Relax** relaxes it as one assembly;
+  the result is an ordinary run. Load and Save block config.
+- The slide buttons read **Slide +1 bp** and **Slide -1 bp**; hover names the helices.
+- Fixed: Edit could stop with "kissing loop(s) have no role" after a length edit. An edit can move
+  a loop's halves apart in the drawing, and a loop drawn closed (close by the default rule) then
+  had no role. The working copy now keeps every loop's role in force when editing began
+  (`adjust::pin_roles`, also in `rnatwine adjust`), and a loop that had none holds the relax
+  while the tab asks for one, instead of failing every later edit.
+
 - **Slide a loop or motif along its helix in Edit.** Any loop or motif between two helices
   slides: a kissing loop between its two hairpin stems (its partner read from the pseudoknot
   table, so loops written as dots in the structure line slide too), and an internal loop,

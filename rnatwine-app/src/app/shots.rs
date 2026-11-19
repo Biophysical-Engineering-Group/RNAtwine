@@ -177,7 +177,8 @@ impl Shell {
             let busy = a.job.is_some()
                 || a.atomistic_job.is_some()
                 || a.drawing.is_some()
-                || a.runs.busy();
+                || a.runs.busy()
+                || a.blocks.busy();
             let comparing =
                 a.reference_open.is_some() || a.exp_ref.as_ref().is_some_and(|c| c.job.is_some());
             if !busy && a.flex_job.is_none() && !a.adjust.busy() && !comparing {
@@ -740,6 +741,114 @@ pub fn runs(library: &Path, design: &str, out: &Path, size: [f32; 2], ppp: f32) 
     println!("new session ({:.1} s): {}", t0.elapsed().as_secs_f64(), fresh.app.status);
     fresh.app.step = Step::Export;
     fresh.shot(&out.join("runs_5_opened_new_session_dark.png"))?;
+    Ok(())
+}
+
+/// The Build step's start screen and its From runs card with the block config `config` loaded
+/// (its design opened from the blocks' runs), then placed, dark and light, into `out`. With `relax` the blocks are
+/// relaxed through the card, a picture taken a few seconds in and of the result, and the run's
+/// numbers printed.
+///
+/// # Errors
+/// When the config does not load, the blocks are not placed or relaxed, or a picture cannot
+/// be written.
+pub fn blocks(config: &Path, out: &Path, size: [f32; 2], ppp: f32, relax: bool) -> Result<()> {
+    let themes = [(ThemePreference::Dark, "dark"), (ThemePreference::Light, "light")];
+    let mut s = Shell::new(size, ppp);
+    s.app.load_config_from(config);
+    ensure!(s.app.load_error.is_none(), "{}: {:?}", config.display(), s.app.load_error);
+    s.settle();
+    println!("{}", s.app.status);
+    // The Build step's start screen, the From runs card among the setups.
+    for (theme, word) in themes {
+        s.ctx.set_theme(theme);
+        s.app.assemble_started = false;
+        s.shot(&out.join(format!("blocks_0_build_start_{word}.png")))?;
+    }
+    s.app.assemble_started = true;
+    for (theme, word) in themes {
+        s.ctx.set_theme(theme);
+        s.shot(&out.join(format!("blocks_1_loaded_{word}.png")))?;
+    }
+    let t0 = std::time::Instant::now();
+    s.app.place_blocks(false);
+    s.settle();
+    let placed = s.app.blocks.placed.as_ref().with_context(|| {
+        format!("not placed: {}", s.app.blocks.error.clone().unwrap_or_default())
+    })?;
+    println!("placed in {:.1} s: {}", t0.elapsed().as_secs_f64(), s.app.status);
+    println!("{}", super::blocks_card::placement_summary(&placed.start));
+    for line in placed.start.lines() {
+        println!("  {line}");
+    }
+    for (theme, word) in themes {
+        s.ctx.set_theme(theme);
+        s.shot(&out.join(format!("blocks_2_placed_{word}.png")))?;
+    }
+    // Strain at the start: the block joins left apart pull hardest.
+    s.ctx.set_theme(ThemePreference::Dark);
+    let mode = s.app.view.colour_mode;
+    s.app.view.colour_mode = rnatwine_run::scene::ColourMode::Strain;
+    s.app.draw_state.mark_dirty();
+    s.shot(&out.join("blocks_2_placed_strain_dark.png"))?;
+    s.app.view.colour_mode = mode;
+    s.app.draw_state.mark_dirty();
+    if !relax {
+        return Ok(());
+    }
+    s.ctx.set_theme(ThemePreference::Dark);
+    let t0 = std::time::Instant::now();
+    s.app.start_relax();
+    ensure!(s.app.job.is_some(), "not relaxed: {:?} {:?}", s.app.blocks.error, s.app.load_error);
+    println!("{}", s.app.status);
+    let mut prims = s.frame();
+    while s.app.job.is_some() && t0.elapsed() < Duration::from_secs(6) {
+        std::thread::sleep(Duration::from_millis(50));
+        prims = s.frame();
+    }
+    println!("{:.1} s in: {}", t0.elapsed().as_secs_f64(), s.app.status);
+    let img = s.paint(&prims);
+    let path = out.join("blocks_3_relaxing_dark.png");
+    crate::offscreen::write_png(&path, &img.rgba, img.width, img.height)?;
+    while s.app.job.is_some() {
+        std::thread::sleep(Duration::from_millis(100));
+        s.frame();
+    }
+    let wall = t0.elapsed().as_secs_f64();
+    let e = s.app.history.latest().context("no run")?;
+    let r = &e.report;
+    let worst = |f: fn(&rnatwine_core::analysis::report::KlDetail) -> f64| {
+        r.kl.iter().map(f).fold(0.0_f64, f64::max)
+    };
+    println!(
+        "run #{}: E {:.6}, {}, {} hard clash(es), KL formed {}/{} (worst gap {:.3} A, worst \
+         twist error {:.3} deg); solve {:.1} s, wall {wall:.1} s from Relax",
+        e.id,
+        r.energy_final,
+        r.termination_label(),
+        r.n_clashes_045,
+        r.kl_formed_n(),
+        r.kl_total(),
+        worst(|k| k.gap_ang),
+        worst(|k| k.twist_error_deg),
+        e.solve_s
+    );
+    for k in r.kl.iter().filter(|k| k.key.contains("->")) {
+        println!(
+            "  {:<10} gap {:.3} A  twist error {:.3} deg  {}",
+            k.key,
+            k.gap_ang,
+            k.twist_error_deg,
+            if k.formed { "formed" } else { "not formed" }
+        );
+    }
+    println!("{}", s.app.status);
+    for (theme, word) in themes {
+        s.ctx.set_theme(theme);
+        s.app.step = Step::Build;
+        s.shot(&out.join(format!("blocks_4_relaxed_build_{word}.png")))?;
+    }
+    s.ctx.set_theme(ThemePreference::Dark);
     Ok(())
 }
 

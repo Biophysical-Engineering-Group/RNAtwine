@@ -187,6 +187,36 @@ fn working_copy_saves_and_json_live_where_the_docs_say() {
 }
 
 #[test]
+fn a_working_copy_keeps_every_loop_s_role_in_force_when_editing_began() {
+    use rnatwine_core::model::loop_roles::{Role, Source};
+    let fx = rnatwine_fixture::labelled("adjust-pin", "closed");
+    let origin = DesignFiles::discover(&fx.dat).unwrap();
+    let before = crate::session::loop_roles(&origin).unwrap();
+    assert!(
+        before.iter().all(|l| l.role == Role::Close && l.source == Source::Default),
+        "{before:?}"
+    );
+    let d = scratch("pin");
+    let _ = Editor::open_native(&origin, &d, "fixture").unwrap();
+    let wf = working_files(&origin, &d).unwrap();
+    // Saved beside the working copy, so a length edit that moves a loop's halves apart in the
+    // drawing cannot turn the default rule's close into no role at all.
+    let after = crate::session::loop_roles(&wf).unwrap();
+    assert_eq!(after.len(), before.len());
+    for l in &after {
+        assert_eq!((l.role, l.source), (Role::Close, Source::Saved), "{l:?}");
+    }
+    // A role given in the tab goes on top of the pinned ones.
+    let key = fx.first_key().to_string();
+    pin_roles(&wf, &after, Some((key.as_str(), Role::Open))).unwrap();
+    for l in crate::session::loop_roles(&wf).unwrap() {
+        let want = if l.key == key { Role::Open } else { Role::Close };
+        assert_eq!((l.role, l.source), (want, Source::Saved), "{l:?}");
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
 fn a_python_without_pyfurnace_is_reported_not_trusted() {
     assert!(pyfurnace_version(Path::new("/nonexistent/python3")).is_err());
     // A configured path that does not exist is not a candidate at all.

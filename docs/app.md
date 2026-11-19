@@ -150,7 +150,7 @@ from the drawing, flexibility, and 5′ to 3′. Strain, bend and kissing-loop r
 | step | holds |
 |---|---|
 | Open | **Library** (the repository's `library/designs/`, found above the executable or working directory), **Folder**, **Open...** (one file of any kind it reads, opened as what it is, with the kinds listed under it; below), the registry picker when `RNATWINE_DESIGNS` is set, and the open folder's designs as cards (size, kissing loops, saved setups), found by typing part of a name. A design that cannot be built says why and does not open |
-| Build | first the design's saved setups as cards, each with what it builds and a badge when it carries settings that are not the adopted ones (`setups::describe`, read from the setup's own config), then what to set up: the tile alone, copies (dimer, ring, chain), or a tube or sheet. Then the setup: loop roles, copies and topology or the lattice (below). Dendrimer growth is not offered (`rnatwine grow` has it). The design's files and its KL template are folded at the foot. **Relax** is pinned under the page |
+| Build | first the design's saved setups as cards, each with what it builds and a badge when it carries settings that are not the adopted ones (`setups::describe`, read from the setup's own config), then what to set up: the tile alone, copies (dimer, ring, chain), a tube or sheet, or blocks from runs. Then the setup: loop roles, copies and topology or the lattice (below). Dendrimer growth is not offered (`rnatwine grow` has it). The design's files and its KL template are folded at the foot. **Relax** is pinned under the page |
 | Inspect | **This run**: metrics and the kissing-loop table; for a lattice the interior score (`analysis::lattice_score`). **Runs**: this session's runs, those not saved marked, with the opt-in comparison. **Compare**: the relaxed model against a structure, a density map or another run (below) |
 | Edit | stem, dovetail and linker length edits, and loop and motif slides, at the selected nucleotide, each relaxed from the shape on screen (below) |
 | Export | for an imported design, **Write pyFuRNAce .json** ([pdb_import.md](pdb_import.md)); **Runs**: every run of the session with its energy, termination and whether it is saved and on screen, each with **View** and **Save...**, and **Save all unsaved...**; **Structures of run #n**, the run on screen: write relaxed `.dat`, **Write relaxed pyFuRNAce .json**, export the full-atom PDB (below); **Export image (.png)** and **Write twine model (.glb)** |
@@ -577,6 +577,12 @@ the same session and in a new one. It prints each run's numbers, whether the ear
 relaxed `.dat` from its restored model matches the one written when it was the latest, and
 each opened run's energy against the saved one.
 
+`cargo run --release -p rnatwine-app --example blocks_shots -- <block config> <out> [--relax]`
+loads a config of blocks through the From runs card, which opens the blocks' design, places
+them and draws the card dark and light, and the start coloured by strain. With `--relax` it
+relaxes through the card, draws the relax a few seconds in and the result, and prints the run's
+four numbers and each joined loop's gap and twist error.
+
 `cargo run --release -p rnatwine-app --example view_look -- <design .dat> <out> [<nt>]` draws
 the 3D view alone through the real wgpu pipelines: coarse, twine and full atom, on both
 grounds, with and without a selection. On a machine with no GPU adapter it falls back to
@@ -585,18 +591,18 @@ grounds, with and without a selection. On a machine with no GPU adapter it falls
 ### The Build step
 
 **Start screen.** For a freshly loaded design the tab first asks what is being built, one
-card for each kind with what it relaxes: **The tile alone**, **Dimer, ring or chain**, or
-**Tube or sheet**. Below the choices it
+card for each kind with what it relaxes: **The tile alone**, **Dimer, ring or chain**,
+**Tube or sheet**, or **From runs**. Below the choices it
 lists the design's saved setups, each loadable in one click. This screen is the one place
 the setup is chosen: its panel is headed by its name ("The tile alone", "Dimer, ring or
-chain", "Tube or sheet") and **‹ Setups** returns here.
+chain", "Tube or sheet", "From runs") and **‹ Setups** returns here.
 
 **Saved setups** (`rnatwine_run::setups`). A setup is an ordinary run config, written to
 `<design>.setups/<name>.toml` beside the design: the flags that differ from adopted, the
 `[assembly]` block and the `[loops]` roles. A setup saved in the app therefore runs as
 `rnatwine relax <design> --config <that file>`, and a config written by hand into that folder
 appears in the app's list. The row above each setup panel loads one or saves the current
-setup by name. Tile / copies and Tube / sheet setups can be saved. A dendrimer run is
+setup by name. Tile / copies, Tube / sheet and From runs setups can be saved. A dendrimer run is
 outside the config format, so it has no saved setup.
 
 **Tile / copies.** The kissing-loop role table lists every declared loop with its role
@@ -619,6 +625,41 @@ loadable as a file.
 **Tube / sheet.** This panel edits `[assembly.lattice]`: up and down sites, rows, length,
 closed or open, seam, face, inflation and start template (staged / folded / drawn). **Export
 start structure...** writes the lattice start without relaxing it.
+
+**From runs** (`app/blocks_card.rs`). Relaxed runs as blocks of one larger assembly, as a
+config's `[[assembly.block]]` and `[[assembly.block_join]]` give it
+([assembly.md](assembly.md#assemblies-of-relaxed-runs-blocks)). **Blocks** lists each run with
+its block numbers, its copies, its four numbers and how many blocks it stands for. A run is
+added from this session's runs (its captured run file, under Runs above) or with **Add run
+file...** (`.rtrun`). **Joins between blocks** has one row per interface: the `a` end (block,
+then copy and site) gives the forward half of its loop and the `b` end the reverse half. Each
+end offers its block's open sites, the design's keys on the run's copies whose half no join
+inside the run takes, less the halves the other rows take (`blocks_card::open_sites`,
+`BlocksCard::offered`). **both ways** is offered when the two ends name one site and adds the
+mirror join, `b`'s forward half to `a`'s reverse half: two joins per interface, as a site that
+pairs with itself joins. Changing a block's count or removing it drops the rows that name its
+blocks and renumbers the later ones.
+
+**Load block config...** reads a config of blocks with its flags and loop roles. When no block
+is of the open design it opens block 0's design first. The Build step's other config loads and
+the saved setups bring a config of blocks here too. **Save block config...** writes the engine's
+syntax: the flags that differ from the adopted set, the blocks with run paths relative to the
+config's folder, the block joins and the loop roles. A run of this session not yet written is
+saved beside the config first and counts as saved. **Save setup** writes the same into
+`<design>.setups/`.
+
+**Place** runs `rnatwine_run::blocks::assemble_blocks` on a worker under the open design, the
+flags and the loop roles, and builds the scene at the start (`loader::assembled_scene_at`). The
+view draws it as `BLOCKS PLACED (n blocks, m copies), not yet relaxed`. The panel gives one line
+(the worst block fit, the worst join, the start-overlap pairs) over `BlockStart::lines`: each
+block's fit RMS, each block join's residual and the start overlap. A refusal is shown as the
+engine words it. A placement is stale once the design, flags, roles, blocks or joins change.
+**Relax** (`Relax n blocks, m copies`) runs `SolveHandle::spawn_assembled_from` from a current
+placement, under the flags (junction-state search off) and roles the placement returned, and
+places first when there is none. The status reads `relaxing n blocks, m copies from runs:
+iteration k`. The result is an ordinary run: Runs, Export, Compare and Save take it, and its run
+file records the flat assembly, which Open reads as copies. Length edits do not follow a
+block assembly.
 
 **Dendrimer.** The panel sets limits (copies, time), units per relax (`--chunk`), a target
 density in mg/mL, snapshots into a folder, and resuming from a snapshot, and gives a time
@@ -653,13 +694,15 @@ and their pairs, and two buttons move the pair either way.
 
 - **A kissing loop**: a hairpin loop and the hairpin loop the pseudoknot table pairs it with,
   whether the structure line writes the pairs as brackets or as dots. The helices are the two
-  hairpins' stems: **+1 bp here, -1 bp partner** and **-1 bp here, +1 bp partner**. In Edit, a
+  hairpins' stems: **Slide +1 bp** (this loop's stem +1 bp, its partner's -1 bp) and
+  **Slide -1 bp** (the reverse). In Edit, a
   click on a loop's handle selects the first nucleotide of the half it marks (of the first
   half, for a handle the halves share), so the card offers that loop's slide; the loop stays
   pinned.
 - **A motif inside a helix**: an internal loop or bulge, an alpha kissing-loop bulge, a locked
   motif or any fixed group, pairs of its own included, with one helix outside it and one
-  inside: **+1 bp outer, -1 bp inner** and **-1 bp outer, +1 bp inner**. The motif is the
+  inside: **Slide +1 bp** (outer helix +1 bp, inner -1 bp) and **Slide -1 bp** (the
+  reverse). The motif is the
   selected nucleotide's loop with every fixed group (a lock; nucleotides joined by steps and
   pairs that share a fixed reason), pair and loop it touches, so each of its nucleotides gives
   the same motif.
@@ -789,8 +832,12 @@ clicked pair or base, or one named.
 
 **Files.** Edits go to a working copy in a hidden folder beside the design,
 `<design folder>/.rnatwine-adjust/<name>/`, which the design browser skips. The design itself
-is never written. The saved loop roles are copied with it, since a length edit keeps the loop
-keys. Undo steps back one request at a time, the shape on screen with it. Save writes the
+is never written. Every loop's role in force when editing begins is written beside it
+(`<name>.loops.toml`, `adjust::pin_roles`), since a length edit keeps the loop keys but can
+move a loop's halves apart in the drawing (the misfit goes into the loops): under the default
+rule a loop drawn closed would then have no role and the relax would stop. A loop that had no
+role to begin with holds the relax, and the tab asks for one (close, open or join), saved with
+the design. Undo steps back one request at a time, the shape on screen with it. Save writes the
 edited design as a new folder beside the design's (`<name>_adj1`, ...), with
 `<name>.edits.json`, the edits that made it, which `pyfurnace_edit.py apply` replays onto the
 original. A native save of a pyFuRNAce design also writes its `.json` when pyFuRNAce is found.
