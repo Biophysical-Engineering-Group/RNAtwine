@@ -417,13 +417,22 @@ one, against 63-78% softer as read.
 continuation of its helix (docs/pdb_import.md, "Imported helices"), since the join's helix is
 stacked on that helix and is built from the tail's sites.
 
-**Crossover steps at a lock's helices.** A crossover step (`EdgeClass::Crossov`) normally rests
-at `CROSSOVER_REST_NM`. Inside a lock it is caged at its imported length instead. When the
-step's nucleotides are lock nucleotides that lie in a helix, or belong to a run the annotator
-added, it keeps its built length as rest. Resting those steps at 0.920 nm put the Tetrahymena monomer
-at 574 pN nm of stretch at build, from three steps (192-193, built at 0.474 nm, and the P13 ends
-326-327 and 332-333). With built rests the build has 0.048 pN nm of stretch and the relax ends
-at 0.526 pN nm.
+**Junctions a lock holds.** A crossover step (`EdgeClass::Crossov`) normally rests at
+`CROSSOVER_REST_NM`. Inside a lock it is caged at its imported length instead. When either of the
+step's nucleotides is an import's lock nucleotide, or belongs to a run the annotator added, it
+keeps its built length as rest, and the junction it joins takes no crossover angle, propeller,
+curl or crossover-bend record (term_reference.md, "natural junctions"). Resting those steps at
+0.920 nm put the Tetrahymena monomer at 574 pN nm of stretch at build, from three steps (192-193,
+built at 0.474 nm, and the P13 ends 326-327 and 332-333). With built rests the build has 0.048 pN
+nm of stretch and the relax ends at 0.526 pN nm.
+
+The rule first kept only lock nucleotides that lie in a helix, and left a natural junction
+with no lock to the origami rest. The pRNA monomer (7JQQ chain K) showed both gaps: step 96-97
+at its three-way junction was stretched from 0.582 to 0.920 nm, which turned H1 against the
+junction in every copy of every chain and ring, and its 3-nt bulge 17-19, read as a crossover,
+took the final stage's 16 deg propeller offset. Now every step of an imported natural junction
+keeps its built length, locked or not, and a junction a lock holds takes no crossover-family
+record.
 
 **A braced seam as bending stiffness.** `what_bracing_a_seam_is_worth_as_persistence_length`
 (`#[ignore]`, a measurement) runs the axis-bend calibration over a 44-bp truss. Contiguous, it

@@ -1263,7 +1263,14 @@ pub fn build_solve_model(
             None,
             Some(&case.strands),
         );
-        crate::solve::natural::natural_junctions(&p0, &case.segments, &js, &natural_stems(case))
+        crate::solve::natural::natural_junctions(
+            &p0,
+            &case.segments,
+            &js,
+            &natural_stems(case),
+            &case.junction_kept,
+            &|lo, hi| hi == lo + 1 && case.strands.same_strand(lo, hi),
+        )
     };
     // The crossover family's junctions: every one but the natural (all of them, untouched,
     // when there is none).
@@ -1558,7 +1565,10 @@ pub fn build_solve_model(
         let mut recs = crate::solve::xobend::records(&runs, &bonded, case.pos_built.len());
         if !natural.is_empty() {
             let before = recs.len();
-            recs.retain(|r| !natural.same_loop(r.pairs[crate::solve::xobend::LEV], r.partner));
+            recs.retain(|r| {
+                let at = r.pairs[crate::solve::xobend::LEV];
+                !natural.same_loop(at, r.partner) && !natural.at_kept(at, r.partner)
+            });
             state.n_xo_bend_natural = before - recs.len();
         }
         state.n_xo_bend = recs.len();

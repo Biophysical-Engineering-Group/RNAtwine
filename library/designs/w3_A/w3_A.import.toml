@@ -47,7 +47,7 @@ path = "/Users/cgeary/ClaudeScience/RNAmodeling/_scratch/rerun_P8d/onemodel/squa
 rnatwine = "0.3.0"
 
 [summary]
-cage = "interactions"
+cage = "cores"
 connector_sites = 2
 link_median_A = 1.602
 links_stretched = 4

@@ -100,8 +100,9 @@ pub struct IdealizeReport {
     /// and the largest displacement of their nucleotides, nm.
     pub tails: Vec<(usize, usize)>,
     pub tail_moved_max_nm: f64,
-    /// Nucleotides of added runs and lock nucleotides that lie in a run, ascending: their
-    /// crossover steps keep their built length ([`crate::model::build::CaseInputs::junction_kept`]).
+    /// Imported lock nucleotides, nucleotides of added runs and the nucleotides of imported
+    /// natural junctions, ascending: a junction at one keeps the geometry the import gave it
+    /// ([`crate::model::build::CaseInputs::junction_kept`]).
     pub junction_kept: Vec<usize>,
 }
 
@@ -509,6 +510,30 @@ pub fn place_lock_sites(export: &mut Export, nts: &BTreeSet<usize>, pos: &[Vec3]
     placed.into_iter().collect()
 }
 
+/// The imported nucleotides of the design's natural junctions
+/// ([`crate::solve::natural::unpaired_multiloops`]: three or more stems around unpaired
+/// nucleotides): the closing pairs and the unpaired nucleotides. The structure shaped such a
+/// junction, so its crossover steps keep their built length whether or not a lock holds it.
+/// Kissing-loop pairs (`kl_nt`) are no stems.
+#[must_use]
+pub fn natural_junction_nts(
+    n: usize,
+    pairs: &[(usize, usize)],
+    kl_nt: &HashSet<usize>,
+    imported: &[bool],
+) -> BTreeSet<usize> {
+    let stems: Vec<(usize, usize)> = pairs
+        .iter()
+        .map(|&(i, j)| (i.min(j), i.max(j)))
+        .filter(|&(i, j)| !kl_nt.contains(&i) && !kl_nt.contains(&j))
+        .collect();
+    crate::solve::natural::unpaired_multiloops(n, &stems)
+        .into_iter()
+        .flat_map(|l| l.closing.into_iter().flat_map(|(i, j)| [i, j]).chain(l.unpaired))
+        .filter(|&g| g < n && imported.get(g).copied().unwrap_or(false))
+        .collect()
+}
+
 /// Make every imported paired region a helix and place it on the ideal duplex, in place: the
 /// configuration's positions and orientations, the design's pairs (added runs appended), and
 /// the export's locks (run nucleotides caged where they are placed). Deterministic. Does
@@ -623,8 +648,10 @@ pub fn apply(
         let placed: Vec<Vec3> = conf.pos_nm().rows().collect();
         rep.lock_on_helix = place_lock_sites(e, &helix_nt, &placed);
     }
-    let mut kept: BTreeSet<usize> = rep.lock_on_helix.iter().copied().collect();
+    let mut kept: BTreeSet<usize> =
+        locked.iter().copied().filter(|&g| g < n && imported[g]).collect();
     kept.extend(rep.added.iter().flat_map(|a| a.pairs.iter().flat_map(|&(i, j)| [i, j])));
+    kept.extend(natural_junction_nts(n, pairs, kl_nt, imported));
     rep.junction_kept = kept.into_iter().collect();
     rep.nt_moved = nm;
     rep.moved_rms_nm = if nm > 0 { (ss / nm as f64).sqrt() } else { 0.0 };

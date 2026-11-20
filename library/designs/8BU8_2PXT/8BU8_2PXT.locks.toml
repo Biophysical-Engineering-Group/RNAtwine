@@ -1,20 +1,65 @@
 # RNAtwine import locks: regions held at their imported geometry. Delete a [[lock]] to free it.
 [[lock]]
-contacts = [[78, 149], [78, 161], [79, 148], [79, 149], [80, 147], [80, 148], [81, 146], [81, 147], [82, 145], [82, 146], [83, 144], [83, 145], [144, 229]]
-reason = "12 unpaired nucleotides in unexplained base contacts"
-sites = [77, 78, 79, 80, 81, 82, 83, 84, 143, 144, 145, 146, 147, 148, 149, 150, 161, 229]
+contacts = [[11, 12], [11, 16], [12, 15]]
+reason = "rigid interaction cluster: 2 anchored of 2 unpaired nucleotides, 5 H-bonds, 1 stacks"
+sites = [11, 12, 15, 16]
 
 [[lock]]
-contacts = [[77, 162], [143, 230], [162, 235], [162, 236], [163, 234], [163, 235], [164, 233], [164, 234], [165, 232], [165, 233], [166, 231], [166, 232], [167, 230], [167, 231], [168, 230]]
-reason = "12 unpaired nucleotides in unexplained base contacts"
-sites = [77, 143, 161, 162, 163, 164, 165, 166, 167, 168, 229, 230, 231, 232, 233, 234, 235, 236]
+contacts = [[27, 28], [27, 320], [28, 319], [29, 30], [29, 318], [29, 319], [30, 31], [30, 317], [31, 32], [31, 316], [32, 315], [33, 44], [33, 315], [44, 314], [45, 300], [45, 314], [46, 47], [46, 299], [46, 300], [47, 48], [47, 298], [48, 49], [48, 297], [49, 50], [49, 296], [50, 295], [295, 296], [297, 298], [298, 299], [300, 301], [301, 314], [315, 316], [316, 317], [317, 318], [319, 320]]
+reason = "rigid interaction cluster: 24 anchored of 24 unpaired nucleotides, 39 H-bonds, 20 stacks"
+sites = [27, 28, 29, 30, 31, 32, 33, 44, 45, 46, 47, 48, 49, 50, 295, 296, 297, 298, 299, 300, 301, 314, 315, 316, 317, 318, 319, 320]
 
 [[lock]]
-contacts = [[26, 295], [45, 300], [45, 314], [46, 299], [46, 300], [47, 298], [47, 299], [48, 297], [48, 298], [49, 296], [49, 297], [50, 295], [50, 296], [51, 295]]
-reason = "12 unpaired nucleotides in unexplained base contacts"
-sites = [26, 44, 45, 46, 47, 48, 49, 50, 51, 294, 295, 296, 297, 298, 299, 300, 301, 314]
+contacts = [[36, 37], [36, 41], [37, 40], [38, 40]]
+reason = "rigid interaction cluster: 3 anchored of 3 unpaired nucleotides, 6 H-bonds, 1 stacks"
+sites = [36, 37, 38, 39, 40, 41]
 
 [[lock]]
-contacts = [[27, 294], [27, 320], [27, 321], [28, 319], [28, 320], [29, 318], [29, 319], [30, 317], [30, 318], [31, 316], [31, 317], [32, 315], [32, 316], [33, 315], [44, 315]]
-reason = "12 unpaired nucleotides in unexplained base contacts"
-sites = [26, 27, 28, 29, 30, 31, 32, 33, 44, 294, 314, 315, 316, 317, 318, 319, 320, 321]
+contacts = [[77, 236], [78, 149], [78, 161], [79, 80], [79, 148], [80, 81], [80, 147], [81, 82], [81, 146], [82, 145], [83, 84], [83, 144], [83, 145], [84, 229], [143, 168], [143, 229], [144, 229], [145, 146], [146, 147], [147, 148], [148, 149], [149, 150], [150, 161], [162, 163], [162, 235], [162, 236], [163, 234], [164, 165], [164, 233], [164, 234], [165, 166], [165, 232], [166, 167], [166, 231], [167, 168], [167, 230], [230, 231], [231, 232], [232, 233], [234, 235]]
+reason = "rigid interaction cluster: 24 anchored of 24 unpaired nucleotides, 49 H-bonds, 23 stacks"
+sites = [77, 78, 79, 80, 81, 82, 83, 84, 143, 144, 145, 146, 147, 148, 149, 150, 161, 162, 163, 164, 165, 166, 167, 168, 229, 230, 231, 232, 233, 234, 235, 236]
+
+[[lock]]
+contacts = [[98, 99], [98, 103], [99, 102], [102, 103]]
+reason = "rigid interaction cluster: 2 anchored of 2 unpaired nucleotides, 6 H-bonds, 2 stacks"
+sites = [98, 99, 102, 103]
+
+[[lock]]
+contacts = [[114, 115], [114, 201], [115, 200], [116, 199], [199, 200]]
+reason = "rigid interaction cluster: 2 anchored of 2 unpaired nucleotides, 9 H-bonds, 2 stacks"
+sites = [114, 115, 116, 199, 200, 201]
+
+[[lock]]
+contacts = [[128, 129], [128, 132], [128, 133], [129, 132], [130, 132]]
+reason = "rigid interaction cluster: 3 anchored of 3 unpaired nucleotides, 7 H-bonds, 1 stacks"
+sites = [128, 129, 130, 131, 132, 133]
+
+[[lock]]
+contacts = [[153, 158], [154, 157], [154, 158]]
+reason = "rigid interaction cluster: 2 anchored of 2 unpaired nucleotides, 3 H-bonds, 1 stacks"
+sites = [153, 154, 157, 158]
+
+[[lock]]
+contacts = [[180, 181], [180, 185], [181, 184], [182, 184]]
+reason = "rigid interaction cluster: 3 anchored of 3 unpaired nucleotides, 4 H-bonds, 1 stacks"
+sites = [180, 181, 182, 183, 184, 185]
+
+[[lock]]
+contacts = [[211, 212], [211, 216], [212, 215]]
+reason = "rigid interaction cluster: 2 anchored of 2 unpaired nucleotides, 5 H-bonds, 1 stacks"
+sites = [211, 212, 215, 216]
+
+[[lock]]
+contacts = [[276, 277], [276, 281], [277, 280], [278, 280]]
+reason = "rigid interaction cluster: 3 anchored of 3 unpaired nucleotides, 7 H-bonds, 1 stacks"
+sites = [276, 277, 278, 279, 280, 281]
+
+[[lock]]
+contacts = [[305, 306], [305, 310], [306, 309]]
+reason = "rigid interaction cluster: 2 anchored of 2 unpaired nucleotides, 5 H-bonds, 1 stacks"
+sites = [305, 306, 309, 310]
+
+[[lock]]
+contacts = [[335, 336], [335, 339], [335, 340], [336, 339]]
+reason = "rigid interaction cluster: 2 anchored of 2 unpaired nucleotides, 6 H-bonds, 1 stacks"
+sites = [335, 336, 339, 340]

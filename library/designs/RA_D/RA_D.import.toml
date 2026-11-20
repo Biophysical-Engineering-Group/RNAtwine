@@ -3,7 +3,6 @@ ambiguous_sequence = []
 break = []
 crossing = []
 ligand = []
-lock = []
 loop = []
 not_a_loop = []
 notes = ["sequence replaced as given (7 bases changed)"]
@@ -19,6 +18,12 @@ sequence = "AAGCUCGCA"
 from = "A:63 A .. A:71 A"
 range = [62, 70]
 sequence = "AAGCCUCCA"
+
+[[lock]]
+from = "A:7 G .. A:89 U"
+reason = "rigid interaction cluster: 3 anchored of 5 unpaired nucleotides, 9 H-bonds, 4 stacks"
+sequence = "GCAAGCACU"
+sites = [6, 44, 45, 46, 47, 85, 86, 87, 88]
 
 [rebuild]
 residues = 96
@@ -42,7 +47,7 @@ path = "/Users/cgeary/ClaudeScience/RNAmodeling/_scratch/rerun_P8d/onemodel/squa
 rnatwine = "0.3.0"
 
 [summary]
-cage = "interactions"
+cage = "cores"
 connector_sites = 2
 link_median_A = 1.607
 links_stretched = 4

@@ -492,4 +492,34 @@ fn a_site_that_is_not_a_free_tail_or_that_a_lock_holds_is_left_where_it_is() {
     for g in 6..11 {
         assert_eq!(conf.pos_nm().row(g), pos[g]);
     }
+    // Every nucleotide of the lock holds its junction, on the helix (5) or off it.
+    assert_eq!(rep.lock_on_helix, vec![5]);
+    assert_eq!(rep.junction_kept, vec![5, 6, 7]);
+}
+
+#[test]
+fn an_imported_natural_junction_keeps_its_closing_pairs_and_unpaired_nucleotides() {
+    // Three stems around a loop with unpaired nucleotides 2, 10 and 18.
+    let db = "((.((...)).((...)).))";
+    let mut stack = Vec::new();
+    let mut pairs = Vec::new();
+    for (i, c) in db.chars().enumerate() {
+        match c {
+            '(' => stack.push(i),
+            ')' => pairs.push((stack.pop().expect("balanced"), i)),
+            _ => {}
+        }
+    }
+    let n = db.len();
+    let none = HashSet::new();
+    let got = natural_junction_nts(n, &pairs, &none, &vec![true; n]);
+    assert_eq!(got.into_iter().collect::<Vec<_>>(), vec![1, 2, 3, 9, 10, 11, 17, 18, 19]);
+    // Drawn nucleotides are left out, and a design that is all drawn has none.
+    let mut imported = vec![true; n];
+    imported[2] = false;
+    assert!(!natural_junction_nts(n, &pairs, &none, &imported).contains(&2));
+    assert!(natural_junction_nts(n, &pairs, &none, &vec![false; n]).is_empty());
+    // A hairpin with an internal loop has no multi-way loop.
+    assert!(natural_junction_nts(15, &[(0, 14), (1, 13), (4, 10), (5, 9)], &none, &[true; 15])
+        .is_empty());
 }

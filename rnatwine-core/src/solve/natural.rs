@@ -15,6 +15,11 @@
 //! crossover angle, propeller, curl or crossover-bend record: the junction is held only by the
 //! terms every nucleotide has (backbone, stacking, bending, twist, exclusion).
 //!
+//! A crossover junction an import's lock holds is out of the crossover family too, whatever its
+//! loop: the two stacks are joined by a strand step with a lock nucleotide (or a nucleotide of
+//! a run the import annotator added). The lock cages it at the geometry the structure gave it,
+//! and a bulge that kinks a helix there is no origami crossover.
+//!
 //! Long-form notes: docs/term_reference.md
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -40,6 +45,11 @@ pub struct NaturalJunctions {
     pub nts: BTreeMap<usize, usize>,
     /// The natural loops.
     pub loops: Vec<NaturalLoop>,
+    /// The crossover junctions an import's lock holds, as `(body_a, body_b)`; all of them are
+    /// in `crossovers`.
+    pub held: BTreeSet<(usize, usize)>,
+    /// The nucleotides that hold a junction (`natural_junctions`' `kept`).
+    pub kept: BTreeSet<usize>,
 }
 
 impl NaturalJunctions {
@@ -78,6 +88,29 @@ impl NaturalJunctions {
         let of = |x: (usize, usize)| self.nts.get(&x.0).or_else(|| self.nts.get(&x.1)).copied();
         matches!((of(p), of(q)), (Some(a), Some(b)) if a == b)
     }
+
+    /// Whether base pair `p` or `q` has a nucleotide that holds its junction.
+    #[must_use]
+    pub fn at_kept(&self, p: (usize, usize), q: (usize, usize)) -> bool {
+        [p.0, p.1, q.0, q.1].iter().any(|x| self.kept.contains(x))
+    }
+}
+
+/// Whether stacks `a` and `b` are joined by a strand step (`linked(lo, hi)`) with a nucleotide
+/// of `kept`.
+fn joined_at_kept(
+    a: &[(usize, usize)],
+    b: &[(usize, usize)],
+    kept: &BTreeSet<usize>,
+    linked: &dyn Fn(usize, usize) -> bool,
+) -> bool {
+    let of_b: BTreeSet<usize> = b.iter().flat_map(|&(i, j)| [i, j]).collect();
+    a.iter().flat_map(|&(i, j)| [i, j]).any(|x| {
+        let step = |y: usize| of_b.contains(&y) && linked(x.min(y), x.max(y));
+        (kept.contains(&x) && (step(x + 1) || (x > 0 && step(x - 1))))
+            || (kept.contains(&(x + 1)) && step(x + 1))
+            || (x > 0 && kept.contains(&(x - 1)) && step(x - 1))
+    })
 }
 
 /// The multi-way loops of the stems `pairs` (each `(i, j)` within one strand, nested) that close
@@ -138,13 +171,16 @@ fn end_toward(pos: &Positions, seg: &[(usize, usize)], other: &[(usize, usize)])
 
 /// Classify the crossover junctions of `js` (found on `segments` at `pos`, the built geometry).
 /// `stems` are the design's stem pairs within one strand (kissing-loop pairs and pairs between
-/// strands left out).
+/// strands left out). `kept` are the nucleotides that hold a junction at the geometry an
+/// import gave it; `linked(lo, hi)` is whether `lo -> hi` is a covalent step.
 #[must_use]
 pub fn natural_junctions(
     pos: &Positions,
     segments: &[Vec<(usize, usize)>],
     js: &[Junction],
     stems: &[(usize, usize)],
+    kept: &[usize],
+    linked: &dyn Fn(usize, usize) -> bool,
 ) -> NaturalJunctions {
     let mut out = NaturalJunctions::default();
     if segments.is_empty() {
@@ -163,6 +199,15 @@ pub fn natural_junctions(
         let pb = end_toward(pos, &segments[j.body_b], &segments[j.body_a]);
         if out.same_loop(pa, pb) {
             out.crossovers.insert((j.body_a, j.body_b));
+        }
+    }
+    out.kept = kept.iter().copied().collect();
+    if !out.kept.is_empty() {
+        for j in js.iter().filter(|j| j.kind == JunctionKind::Crossover) {
+            if joined_at_kept(&segments[j.body_a], &segments[j.body_b], &out.kept, linked) {
+                out.crossovers.insert((j.body_a, j.body_b));
+                out.held.insert((j.body_a, j.body_b));
+            }
         }
     }
     if out.crossovers.is_empty() {

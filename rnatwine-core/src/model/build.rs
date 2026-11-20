@@ -265,6 +265,10 @@ pub struct RelaxationCase {
     /// What `motif_lock` read and caged. Default, with no notices, when there is no export.
     pub motif_lock: crate::model::motif_lock::MotifLockReport,
 
+    /// Nucleotides whose junctions keep the geometry the import gave them
+    /// ([`CaseInputs::junction_kept`]): no crossover-family record is made at one.
+    pub junction_kept: Vec<usize>,
+
     /// Where one molecule ends and the next begins. No covalent structure (backbone edge,
     /// bending triple, exported chain) crosses a boundary; pairing-derived structure may.
     pub strands: Strands,
@@ -947,7 +951,8 @@ pub struct CaseInputs {
     /// the weld and flank cages skip them. Empty for a single design.
     pub unstacked_loops: Vec<String>,
     /// Nucleotides whose crossover steps rest at their built length rather than
-    /// [`crate::units::CROSSOVER_REST_NM`]: the junction ends of imported helices
+    /// [`crate::units::CROSSOVER_REST_NM`], and whose junctions take no crossover-family
+    /// record: an import's lock nucleotides and the nucleotides of its added runs
     /// ([`crate::model::idealize::IdealizeReport::junction_kept`]). Empty for a drawn design.
     pub junction_kept: Vec<usize>,
 }
@@ -1240,10 +1245,9 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
         build_elastic_from(conf, in_pairs, &opts.elastic, Some(&skip_pairs), &kl_pairs, &strands)?;
     let mut model = built.model;
     let pos = built.pos;
-    // A crossover step at an imported helix's junction (a nucleotide an added run paired, or
-    // one a lock released to its helix) keeps its built length: the junction keeps the
-    // geometry the import gave it, as the lock held it, instead of the origami crossover's
-    // deposit rest.
+    // A crossover step at an import's junction (a lock nucleotide, or one an added run paired)
+    // keeps its built length: the junction keeps the geometry the import gave it instead of
+    // the origami crossover's deposit rest.
     if !junction_kept.is_empty() {
         let keep: HashSet<usize> = junction_kept.iter().copied().collect();
         for k in 0..built.edge_class.len().min(model.stretch.edges.len()) {
@@ -1994,6 +1998,7 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
         motif_footprint,
         duplex_retarget,
         motif_lock,
+        junction_kept: junction_kept.clone(),
         strands,
         strand_notices,
         linker_notices: Vec::new(),

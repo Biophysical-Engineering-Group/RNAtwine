@@ -1,0 +1,40 @@
+# RNAtwine import locks: regions held at their imported geometry. Delete a [[lock]] to free it.
+[[lock]]
+contacts = [[7, 116], [8, 115], [8, 116], [114, 116]]
+reason = "rigid interaction cluster: 1 anchored of 1 unpaired nucleotides, 5 H-bonds, 1 stacks"
+sites = [7, 8, 114, 115, 116]
+
+[[lock]]
+contacts = [[10, 11], [10, 112], [11, 12], [11, 110], [12, 109], [109, 110], [109, 111], [110, 112]]
+reason = "rigid interaction cluster: 1 anchored of 1 unpaired nucleotides, 10 H-bonds, 3 stacks"
+sites = [10, 11, 12, 109, 110, 111, 112]
+
+[[lock]]
+contacts = [[15, 16], [15, 106], [16, 105], [17, 106]]
+reason = "rigid interaction cluster: 1 anchored of 1 unpaired nucleotides, 5 H-bonds, 1 stacks"
+sites = [15, 16, 17, 105, 106]
+
+[[lock]]
+contacts = [[18, 103], [18, 104], [20, 104], [21, 103], [103, 104]]
+reason = "rigid interaction cluster: 1 anchored of 1 unpaired nucleotides, 6 H-bonds, 1 stacks; rigid interaction cluster: 1 anchored of 1 unpaired nucleotides, 0 H-bonds, 0 stacks"
+sites = [18, 19, 20, 21, 103, 104]
+
+[[lock]]
+contacts = [[30, 73], [72, 73]]
+reason = "rigid interaction cluster: 1 anchored of 1 unpaired nucleotides, 2 H-bonds, 1 stacks"
+sites = [30, 72, 73]
+
+[[lock]]
+contacts = [[34, 37], [35, 36], [36, 37], [36, 67], [37, 67]]
+reason = "rigid interaction cluster: 2 anchored of 2 unpaired nucleotides, 5 H-bonds, 2 stacks"
+sites = [34, 35, 36, 37, 67, 68]
+
+[[lock]]
+contacts = [[38, 65], [38, 66], [65, 66]]
+reason = "rigid interaction cluster: 1 anchored of 1 unpaired nucleotides, 4 H-bonds, 1 stacks"
+sites = [38, 65, 66]
+
+[[lock]]
+contacts = [[53, 62], [54, 55], [54, 61], [55, 60], [55, 61], [60, 61], [61, 62]]
+reason = "rigid interaction cluster: 4 anchored of 4 unpaired nucleotides, 5 H-bonds, 3 stacks"
+sites = [53, 54, 55, 60, 61, 62]

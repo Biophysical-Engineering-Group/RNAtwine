@@ -104,8 +104,8 @@ enum Command {
         /// repeatable. The region then takes the model's own restraints.
         #[arg(long = "unlock", value_name = "RANGE")]
         unlock: Vec<String>,
-        /// How regions no stem or library loop explains are locked: `cores` (every cluster the
-        /// structure holds together, by interactions and by base contacts, whatever its size),
+        /// How regions no stem or library loop explains are locked: `cores` (every cluster that
+        /// H-bonds or stacks hold together, whatever its size),
         /// `contacts` (only the large clusters of unexplained base contacts, each locked whole)
         /// or `interactions` (only the large interaction modules, split by rigidity).
         #[arg(long, default_value = "cores")]
@@ -3586,11 +3586,12 @@ fn print_assembly_extras(st: &rnatwine_core::pipeline::AssemblyState) {
     }
     if !st.natural.is_empty() {
         println!(
-            "natural junctions {} multi-way loop(s) of 3+ stems with unpaired nucleotides: {} \
-             crossover junction(s) out of the crossover angle, propeller and curl, {} \
-             crossover-bend record(s) out of the final stage (perfect junctions, every origami \
-             crossover, stay crossovers)",
+            "natural junctions {} multi-way loop(s) of 3+ stems with unpaired nucleotides and {} \
+             junction(s) an import's lock holds: {} crossover junction(s) out of the crossover \
+             angle, propeller and curl, {} crossover-bend record(s) out of the final stage \
+             (perfect junctions, every origami crossover, stay crossovers)",
             st.natural.loops.len(),
+            st.natural.held.len(),
             st.natural.crossovers.len(),
             st.n_xo_bend_natural
         );

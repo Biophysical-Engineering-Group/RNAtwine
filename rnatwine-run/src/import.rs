@@ -18,10 +18,10 @@
 //!   configuration; else [`rnatwine_core::io::infer`].
 //! - **Locks.** A region no stem, loop or known motif explains is locked at its geometry
 //!   ([`rnatwine_core::io::locks`]). Under [`CageScheme::Cores`], the default, every unpaired
-//!   nucleotide the structure holds in place is locked with what holds it: each rigid cluster
-//!   of the interaction network (`interaction_locks`), each cluster of bases in contact that
-//!   the pairs do not account for (`find_locks`), and every small-molecule ligand's pocket;
-//!   library loops and connector sites take no part. A contact lock takes every unpaired
+//!   nucleotide that H-bonds or stacks hold in place is locked with what holds it: each rigid
+//!   cluster of the interaction network (`interaction_locks`) and every small-molecule
+//!   ligand's pocket; library loops and connector sites take no part, and a base contact
+//!   that is neither an H-bond nor a stack locks nothing. A contact lock takes every unpaired
 //!   run it touches, whole, and the paired nucleotides flanking them, so it meets the model
 //!   only at its stems and keeps its orientation to them. Their input atoms are kept beside
 //!   the design for the atomistic export. [`CageScheme::Contacts`] and
@@ -92,9 +92,9 @@ pub struct Lock {
 /// How regions no stem, loop or library motif explains are held.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum CageScheme {
-    /// Every core the structure holds together, whatever its size: the rigid clusters of the
-    /// interaction network and the clusters of unexplained base contacts, outside library
-    /// loops and connector sites.
+    /// Every core that H-bonds or stacks hold together, whatever its size: the rigid clusters
+    /// of the interaction network, outside library loops and connector sites. A junction
+    /// with neither between its helices is left free.
     #[default]
     Cores,
     /// Clusters of unexplained base contacts with at least [`LOCK_MIN_UNPAIRED`] unpaired
@@ -1526,16 +1526,10 @@ pub fn import(input: &Input, opts: &ImportOptions) -> Result<ImportReport> {
     let all_pairs: Vec<(usize, usize)> =
         stems.iter().copied().chain(loops.iter().flat_map(InferredLoop::pairs)).collect();
     let found = match opts.cage {
-        CageScheme::Cores => {
-            // A contact cluster reaching into a library loop or a connector site is left to
-            // the loop's template and the join; a ligand's pocket is locked wherever it is.
-            let taken = loop_runs(&st, &stems, &loops, &halves);
-            let mut by_contact = find_locks(&st, &all_pairs, true, 1);
-            by_contact.retain(|l| {
-                l.reason.contains("pocket of ligand") || !l.sites.iter().any(|x| taken.contains(x))
-            });
-            merge_locks(interaction_locks(&st, &stems, &loops, &halves, 1, 1), by_contact)
-        }
+        CageScheme::Cores => merge_locks(
+            interaction_locks(&st, &stems, &loops, &halves, 1, 1),
+            find_locks(&st, &all_pairs, false, LOCK_MIN_UNPAIRED),
+        ),
         CageScheme::Contacts => find_locks(&st, &all_pairs, true, LOCK_MIN_UNPAIRED),
         CageScheme::Interactions => merge_locks(
             interaction_locks(

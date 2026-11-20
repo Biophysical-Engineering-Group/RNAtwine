@@ -3,7 +3,6 @@ ambiguous_sequence = []
 break = []
 crossing = []
 ligand = []
-lock = []
 not_a_loop = []
 notes = ["sequence replaced as given (18 bases changed)"]
 origin = ["A:1 G", "A:2 G", "A:3 G", "A:4 A", "A:5 A", "A:6 U", "A:7 C", "A:8 C", "A:9 G", "A:10 C", "A:11 C", "A:12 U", "A:13 A", "A:14 C", "A:15 U", "A:16 G", "A:17 A", "A:18 U", "A:19 C", "A:20 A", "A:21 U", "A:22 C", "A:23 G", "A:24 A", "A:25 G", "A:26 C", "A:27 C", "A:28 C", "A:29 U", "A:30 U", "A:31 U", "A:32 G", "A:33 U", "A:34 U", "A:35 C", "A:36 G", "A:37 C", "A:38 A", "A:39 A", "A:40 G", "A:41 G", "A:42 G", "A:43 G", "A:44 U", "A:45 G", "A:46 G", "A:47 A", "A:48 G", "A:49 C", "A:50 C", "A:51 A", "A:52 A", "A:53 U", "A:54 U", "A:55 C", "A:56 G", "A:57 A", "A:58 U", "A:59 G", "A:60 G", "A:61 U", "A:62 U", "A:63 A", "A:64 G", "A:65 C", "A:66 A", "A:67 C", "A:68 U", "A:69 G", "A:70 G", "A:71 A", "A:72 G", "A:73 G", "A:74 G", "A:75 U", "A:76 G", "A:77 C", "A:78 C", "A:79 G", "A:80 G", "A:81 C", "A:82 A", "A:83 A", "A:84 U", "A:85 U", "A:86 C", "A:87 G", "A:88 A", "A:89 U", "A:90 G", "A:91 G", "A:92 A", "A:93 U", "A:94 A", "A:95 G", "A:96 G", "A:97 U", "A:98 G", "A:99 C", "A:100 C", "A:101 U", "A:102 G", "A:103 G", "A:104 G", "A:105 G", "A:106 U", "A:107 G", "A:108 G", "A:109 C", "A:110 U", "A:111 C", "A:112 C", "A:113 A", "A:114 A", "A:115 U", "A:116 U", "A:117 C", "A:118 G", "A:119 A", "A:120 A", "A:121 U", "A:122 G", "A:123 U", "A:124 U", "A:125 C", "A:126 G", "A:127 C", "A:128 G", "A:129 U", "A:130 U", "A:131 C", "A:132 G", "A:133 A", "A:134 G", "A:135 C", "A:136 C", "A:137 C", "A:138 U", "A:139 A", "A:140 G", "A:141 G", "A:142 U", "A:143 A", "A:144 C", "A:145 G", "A:146 G", "A:147 C", "A:148 C", "A:149 U", "A:150 U", "A:151 G", "A:152 C", "A:153 U", "A:154 G", "A:155 U", "A:156 G", "A:157 U", "A:158 U", "A:159 C", "A:160 G", "A:161 C", "A:162 G", "A:163 C", "A:164 A", "A:165 G", "A:166 C", "A:167 G", "A:168 A", "A:169 G", "A:170 G", "A:171 G", "A:172 A", "A:173 G", "A:174 G", "A:175 C", "A:176 G", "A:177 A", "A:178 U", "A:179 G", "A:180 G", "A:181 U", "A:182 U", "A:183 G", "A:184 C", "A:185 U", "A:186 U", "A:187 C", "A:188 G", "A:189 C", "A:190 A", "A:191 U", "A:192 C", "A:193 C", "A:194 G", "A:195 A", "A:196 A", "A:197 U", "A:198 C", "A:199 C", "A:200 C", "A:201 U", "A:202 C", "A:203 A", "A:204 C", "A:205 G", "A:206 G", "A:207 G", "A:208 U", "A:209 G", "A:210 C", "A:211 C", "A:212 C", "A:213 U", "A:214 C", "A:215 G", "A:216 A", "A:217 U", "A:218 G", "A:219 A", "A:220 A", "A:221 U", "A:222 A", "A:223 C", "A:224 C", "A:225 G", "A:226 C", "A:227 A", "A:228 C", "A:229 G", "A:230 U", "A:231 C", "A:232 G", "A:233 A", "A:234 C", "A:235 U", "A:236 G", "A:237 U", "A:238 C", "A:239 C", "A:240 G", "A:241 U", "A:242 C", "A:243 G", "A:244 A", "A:245 G", "A:246 C", "A:247 C", "A:248 C", "A:249 U", "A:250 C", "A:251 C", "A:252 G", "A:253 G", "A:254 U", "A:255 G", "A:256 G", "A:257 C", "A:258 G", "A:259 C", "A:260 U", "A:261 C", "A:262 G", "A:263 G", "A:264 A", "A:265 A", "A:266 G", "A:267 C", "A:268 G", "A:269 G", "A:270 U", "A:271 A", "A:272 A", "A:273 C", "A:274 U", "A:275 G", "A:276 A", "A:277 G", "A:278 C", "A:279 U", "A:280 C", "A:281 U", "A:282 G", "A:283 C", "A:284 A", "A:285 G", "A:286 A", "A:287 A", "A:288 G", "A:289 A", "A:290 G", "A:291 G", "A:292 G", "A:293 A", "A:294 A", "A:295 C", "A:296 U", "A:297 G", "A:298 U", "A:299 A", "A:300 G", "A:301 A", "A:302 G", "A:303 A", "A:304 G", "A:305 U", "A:306 G", "A:307 U", "A:308 G", "A:309 C", "A:310 G", "A:311 A", "A:312 G", "A:313 A", "A:314 U", "A:315 G", "A:316 G", "A:317 U", "A:318 U", "A:319 U", "A:320 C", "A:321 G", "A:322 U", "A:323 A", "A:324 C", "A:325 G", "A:326 C", "A:327 U", "A:328 C", "A:329 G", "A:330 C", "A:331 U", "A:332 A", "A:333 G", "A:334 G", "A:335 U", "A:336 G", "A:337 G", "A:338 G", "A:339 U", "A:340 U", "A:341 C", "A:342 U", "A:343 C", "A:344 U"]
@@ -23,6 +22,24 @@ sequence = "UUCG"
 from = "A:157 U .. A:160 G"
 range = [156, 159]
 sequence = "UUCG"
+
+[[lock]]
+from = "A:32 G .. A:37 C"
+reason = "rigid interaction cluster: 2 anchored of 2 unpaired nucleotides, 6 H-bonds, 1 stacks"
+sequence = "GUGC"
+sites = [31, 32, 35, 36]
+
+[[lock]]
+from = "A:122 G .. A:127 C"
+reason = "rigid interaction cluster: 2 anchored of 2 unpaired nucleotides, 6 H-bonds, 1 stacks"
+sequence = "GUGC"
+sites = [121, 122, 125, 126]
+
+[[lock]]
+from = "A:156 G .. A:161 C"
+reason = "rigid interaction cluster: 2 anchored of 2 unpaired nucleotides, 6 H-bonds, 1 stacks"
+sequence = "GUGC"
+sites = [155, 156, 159, 160]
 
 [[loop]]
 class = "aKL"
@@ -85,6 +102,7 @@ path = "/Users/cgeary/ClaudeScience/RNAmodeling/RNAtwine_manuscript/data/alphakl
 rnatwine = "0.3.0"
 
 [summary]
+cage = "cores"
 connector_sites = 1
 link_median_A = 1.598
 links_stretched = 28

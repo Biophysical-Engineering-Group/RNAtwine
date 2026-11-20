@@ -312,8 +312,8 @@ rnatwine relax designs/model/model.dat --pdb out.pdb --source-numbering   # keep
 Read the import report before relaxing. It gives the `INPUT PATCHED` lines (gaps joined across
 numbering), the crossings it released, and the `ambiguous` loops the user must assign
 (`--site KEY=RANGE`). It also gives the locks it made, which `--unlock RANGE` declines one by
-one. By default (`--cage cores`) every core the structure holds together is locked, a bulge
-or a small junction included; `--cage contacts` locks only the large clusters, as imports
+one. By default (`--cage cores`) every core that H-bonds or stacks hold together is locked, a bulge
+or a small junction included; a junction with neither between its helices stays free; `--cage contacts` locks only the large clusters, as imports
 before did. A crossing helix of two or more Watson-Crick pairs that no loop takes, such as
 Tetrahymena P14, is locked with its two loops, and each crossing helix is listed `locked` or
 `free`. Last comes the input-versus-rebuild quality table. Override inference with

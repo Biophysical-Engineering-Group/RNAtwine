@@ -1,0 +1,10 @@
+# RNAtwine import locks: regions held at their imported geometry. Delete a [[lock]] to free it.
+[[lock]]
+contacts = [[59, 60], [59, 64], [60, 63]]
+reason = "rigid interaction cluster: 2 anchored of 2 unpaired nucleotides, 5 H-bonds, 1 stacks"
+sites = [59, 60, 63, 64]
+
+[[lock]]
+contacts = [[333, 334], [333, 338], [334, 337]]
+reason = "rigid interaction cluster: 2 anchored of 2 unpaired nucleotides, 5 H-bonds, 1 stacks"
+sites = [333, 334, 337, 338]

@@ -367,21 +367,22 @@ through pyFuRNAce on it), so only imports are drawn this way.
 
 A region that no stem, loop or known motif explains is locked at its imported geometry:
 
-- **Cores (`--cage cores`, the default).** Every unpaired nucleotide the structure holds in
-  place is locked with what holds it, whatever the size of the cluster: a bulge on its two
-  helix ends, a three-way junction's strands on its three, a tRNA's D and T loops on each
-  other. Two readings are merged. The rigid clusters of the interaction network ("Interaction
-  caging" below, with both of its thresholds at 1) class each contact as an H-bond or a
-  stack. The clusters of bases in contact (next item, from one unpaired nucleotide up) take
-  the close contacts those two tests do not class: the strands of the 7JQQ three-way
-  junction sit 2.5-2.8 Å from their partners with the donor-acceptor line 51-77° out of the
-  base plane, which neither test passes. Library loops and connector sites, each half's
-  unpaired run with its flanks, take no part in either: they are their templates' and the
+- **Cores (`--cage cores`, the default).** Every unpaired nucleotide that H-bonds or stacks
+  hold in place is locked with what holds it, whatever the size of the cluster: a bulge
+  stacked on its two helix ends, a tRNA's D and T loops on each other. These are the rigid
+  clusters of the interaction network ("Interaction caging" below, with both of its
+  thresholds at 1), which class each contact as an H-bond or a stack. A close contact that
+  passes neither test locks nothing: the strands of the 7JQQ three-way junction sit 2.5-2.8 Å
+  from their partners with the donor-acceptor line 51-77° out of the base plane, no helix of
+  that junction is H-bonded or stacked to another, and the junction is left free to pivot.
+  Library loops and connector sites, each half's
+  unpaired run with its flanks, take no part: they are their templates' and the
   joins'. A stack of one helix on the next is not locked. The model stacks it as a coaxial
   seam (docs/physics.md), so it stays coaxial and keeps the twist freedom measured at such
-  stacks. On the 1SER tRNA core the scheme gives one lock of 31 nucleotides, the D and T
-  loops with the stem ends and the two variable-arm nucleotides they contact; on 7JQQ chain K
-  seven locks over 65 of 123 nucleotides, the three-way junction one of 15.
+  stacks. On the 1SER tRNA core the scheme gives two interleaved locks of 18 and 9
+  nucleotides, the D and T loops with the stem ends and the two variable-arm nucleotides they
+  hold; on 7JQQ chain K eight locks over 41 of 123 nucleotides, none of them joining two
+  helices of the three-way junction.
 - **Unknown motifs.** Bases in contact (heavy atoms within `LOCK_CONTACT_A`, 3.6 Å) form
   clusters where the pairs leave the contact unexplained and at least one side is unpaired.
   Under `--cage contacts` a cluster with at least `LOCK_MIN_UNPAIRED` = 9 unpaired
@@ -510,10 +511,13 @@ the imported coordinates is made a helix and placed on the ideal duplex the draw
   nucleotide, a site inside a loop or between two helices, and a site of a drawn design are
   left as read. The placement is made when the design is read, so a design folder needs no new
   import.
-- **Crossover steps at the seam.** A crossover step with a lock nucleotide that lies in a run,
-  or one of an added run, rests at its built length rather than `CROSSOVER_REST_NM`:
-  such a step is a junction the deposit shaped (see physics.md,
-  "Imported stems are idealized").
+- **Junctions a lock holds.** A crossover step with a lock nucleotide at either end, or a
+  nucleotide of an added run, rests at its built length rather than `CROSSOVER_REST_NM`, and
+  the junction it joins takes no crossover-family record (term_reference.md, "natural
+  junctions"): the structure shaped that junction (see physics.md, "Imported stems are
+  idealized"). A lock nucleotide counts on a helix or off it. The steps of an imported
+  natural junction (three or more stems around unpaired nucleotides) keep their built length
+  too, whether or not a lock holds the junction (`natural_junction_nts`).
 
 The report's `motif lock` line gives the counts, for example on the Tetrahymena monomer
 (7EZ0): 24 cWW runs, 3 added (all crossing), 238 nt moved (rms 0.101 nm, max 0.394 nm), 98 lock
@@ -524,7 +528,7 @@ up to 0.220 nm)`.
 ## Interaction caging (`--cage interactions`; `import.rs`, `rnatwine-pdb/src/contacts.rs`, `rnatwine-core/src/analysis/rigidity.rs`)
 
 `contacts` (above) locks a cluster of base contacts whole. Under
-`interactions`, and for the interaction half of `cores`, the locks follow the interaction network: a motif is held where its contacts
+`interactions` and `cores`, the locks follow the interaction network: a motif is held where its contacts
 make it rigid, and left to the model where they leave it flexible. Library loops are left
 alone. A loop the import classifies keeps its template cage, and the unpaired runs of its
 halves (flanks included) take no part. The locks are ordinary `<name>.locks.toml` entries,
@@ -560,7 +564,8 @@ The manifest's summary says `cage = "interactions"`.
    nucleotides is split by rigid component. A piece of at least `LOCK_MIN_PIECE_ANCHORED` = 3 is locked with the stem nucleotides of its component that it touches, their partners,
    and every unpaired nucleotide between two of its sites. Ligand pockets are found as in the
    contact scheme and merged with any lock they overlap. `cores` runs the same steps with both
-   thresholds at 1 and with the connector sites left out as library loops are.
+   thresholds at 1 and with the connector sites left out as library loops are; it makes no
+   lock from base contacts alone.
 
 The thresholds come from the test panel. The largest module in the cryo-EM origami deposits
 holds 5 anchored nucleotides (7PTK), and the tetraloop-receptor dock of P4-P6 holds 7. On

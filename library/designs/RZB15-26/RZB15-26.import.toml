@@ -45,6 +45,7 @@ path = "build/RZB15-26.pdb"
 rnatwine = "0.3.0"
 
 [summary]
+cage = "cores"
 connector_sites = 0
 link_median_A = 1.596
 links_stretched = 10

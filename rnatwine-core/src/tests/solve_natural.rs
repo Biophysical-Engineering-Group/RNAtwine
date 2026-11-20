@@ -96,7 +96,7 @@ fn crossovers_at_an_unpaired_three_way_loop_are_natural_and_only_those() {
         junction(1, 2, JunctionKind::Crossover),
         junction(0, 2, JunctionKind::Coaxial),
     ];
-    let nat = natural_junctions(&pos, &segs, &js, &stems);
+    let nat = natural_junctions(&pos, &segs, &js, &stems, &[], &|_, _| true);
     assert_eq!(nat.loops.len(), 1);
     assert_eq!(nat.crossovers.iter().copied().collect::<Vec<_>>(), vec![(0, 1), (1, 2)]);
     assert_eq!(nat.only(&js).len(), 2);
@@ -113,7 +113,7 @@ fn without_a_natural_loop_every_crossover_stays_in_the_family() {
     let js = vec![junction(0, 1, JunctionKind::Crossover), junction(1, 2, JunctionKind::Crossover)];
     // The two hairpin stems alone: no multi-way loop.
     let two: Vec<(usize, usize)> = stems.iter().copied().filter(|&(i, _)| i >= 5).collect();
-    let nat = natural_junctions(&pos, &segs, &js, &two);
+    let nat = natural_junctions(&pos, &segs, &js, &two, &[], &|_, _| true);
     assert!(nat.is_empty());
     assert!(nat.loops.is_empty());
     assert_eq!(nat.keep(&js), js);
@@ -125,4 +125,30 @@ fn a_perfect_three_way_loop_is_not_natural_topology() {
     // Three stems whose closing pairs abut: no unpaired nucleotide.
     let db = "((((....))((....))))";
     assert!(unpaired_multiloops(db.len(), &db_pairs(db)).is_empty());
+}
+
+#[test]
+fn a_crossover_joined_at_a_kept_nucleotide_is_held_out_of_the_family() {
+    // Two stacks of one hairpin with a bulge on the far strand: 2 -> 3 is the step that joins
+    // them, read as a crossover where the bulge kinks the helix.
+    let segs = vec![vec![(0, 20), (1, 19), (2, 18)], vec![(3, 14), (4, 13), (5, 12)]];
+    let pos = Positions::from_rows(&[[0.0; 3]; 21]);
+    let stems: Vec<(usize, usize)> = segs.iter().flatten().copied().collect();
+    let js = vec![junction(0, 1, JunctionKind::Crossover)];
+    let linked = |lo: usize, hi: usize| hi == lo + 1;
+    // A bulge is no multi-way loop: with nothing kept the junction stays in the family.
+    assert!(natural_junctions(&pos, &segs, &js, &stems, &[], &linked).is_empty());
+    // A kept nucleotide at either end of the joining step holds it.
+    for k in [2, 3] {
+        let nat = natural_junctions(&pos, &segs, &js, &stems, &[k], &linked);
+        assert_eq!(nat.held.iter().copied().collect::<Vec<_>>(), vec![(0, 1)], "kept {k}");
+        assert_eq!(nat.crossovers, nat.held);
+        assert!(nat.loops.is_empty());
+        assert!(nat.keep(&js).is_empty());
+        assert!(nat.at_kept((2, 18), (3, 14)));
+        assert!(!nat.at_kept((0, 20), (5, 12)));
+    }
+    // Kept nucleotides elsewhere in the stacks, or a step that is not covalent: not held.
+    assert!(natural_junctions(&pos, &segs, &js, &stems, &[0, 12, 18], &linked).is_empty());
+    assert!(natural_junctions(&pos, &segs, &js, &stems, &[2], &|_, _| false).is_empty());
 }

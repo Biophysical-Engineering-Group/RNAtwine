@@ -60,28 +60,82 @@ range = [336, 339]
 sequence = "UUCG"
 
 [[lock]]
-from = "A:78 C .. A:230 G"
-reason = "12 unpaired nucleotides in unexplained base contacts"
-sequence = "CCUUCCGCGCGGAAGCGG"
-sites = [77, 78, 79, 80, 81, 82, 83, 84, 143, 144, 145, 146, 147, 148, 149, 150, 161, 229]
+from = "A:12 C .. A:17 G"
+reason = "rigid interaction cluster: 2 anchored of 2 unpaired nucleotides, 5 H-bonds, 1 stacks"
+sequence = "CUGG"
+sites = [11, 12, 15, 16]
+
+[[lock]]
+from = "A:28 C .. A:321 G"
+reason = "rigid interaction cluster: 24 anchored of 24 unpaired nucleotides, 39 H-bonds, 20 stacks"
+sequence = "CCGAGCGCUAAAAUAUUUUACGGCUCGG"
+sites = [27, 28, 29, 30, 31, 32, 33, 44, 45, 46, 47, 48, 49, 50, 295, 296, 297, 298, 299, 300, 301, 314, 315, 316, 317, 318, 319, 320]
+
+[[lock]]
+from = "A:37 G .. A:42 C"
+reason = "rigid interaction cluster: 3 anchored of 3 unpaired nucleotides, 6 H-bonds, 1 stacks"
+sequence = "GUUCGC"
+sites = [36, 37, 38, 39, 40, 41]
 
 [[lock]]
 from = "A:78 C .. A:237 G"
-reason = "12 unpaired nucleotides in unexplained base contacts"
-sequence = "CGGAUAGAUCGAUCUAUG"
-sites = [77, 143, 161, 162, 163, 164, 165, 166, 167, 168, 229, 230, 231, 232, 233, 234, 235, 236]
+reason = "rigid interaction cluster: 24 anchored of 24 unpaired nucleotides, 49 H-bonds, 23 stacks"
+sequence = "CCUUCCGCGCGGAAGCGAUAGAUCGAUCUAUG"
+sites = [77, 78, 79, 80, 81, 82, 83, 84, 143, 144, 145, 146, 147, 148, 149, 150, 161, 162, 163, 164, 165, 166, 167, 168, 229, 230, 231, 232, 233, 234, 235, 236]
 
 [[lock]]
-from = "A:27 U .. A:315 G"
-reason = "12 unpaired nucleotides in unexplained base contacts"
-sequence = "UCUAAAAUAUAUUUUACG"
-sites = [26, 44, 45, 46, 47, 48, 49, 50, 51, 294, 295, 296, 297, 298, 299, 300, 301, 314]
+from = "A:99 G .. A:104 C"
+reason = "rigid interaction cluster: 2 anchored of 2 unpaired nucleotides, 6 H-bonds, 2 stacks"
+sequence = "GUGC"
+sites = [98, 99, 102, 103]
 
 [[lock]]
-from = "A:27 U .. A:322 A"
-reason = "12 unpaired nucleotides in unexplained base contacts"
-sequence = "UCCGAGCGCUGGCUCGGA"
-sites = [26, 27, 28, 29, 30, 31, 32, 33, 44, 294, 314, 315, 316, 317, 318, 319, 320, 321]
+from = "A:115 G .. A:202 C"
+reason = "rigid interaction cluster: 2 anchored of 2 unpaired nucleotides, 9 H-bonds, 2 stacks"
+sequence = "GGGCUC"
+sites = [114, 115, 116, 199, 200, 201]
+
+[[lock]]
+from = "A:129 G .. A:134 C"
+reason = "rigid interaction cluster: 3 anchored of 3 unpaired nucleotides, 7 H-bonds, 1 stacks"
+sequence = "GUUCGC"
+sites = [128, 129, 130, 131, 132, 133]
+
+[[lock]]
+from = "A:154 U .. A:159 A"
+reason = "rigid interaction cluster: 2 anchored of 2 unpaired nucleotides, 3 H-bonds, 1 stacks"
+sequence = "UUGA"
+sites = [153, 154, 157, 158]
+
+[[lock]]
+from = "A:181 A .. A:186 U"
+reason = "rigid interaction cluster: 3 anchored of 3 unpaired nucleotides, 4 H-bonds, 1 stacks"
+sequence = "AUUCGU"
+sites = [180, 181, 182, 183, 184, 185]
+
+[[lock]]
+from = "A:212 C .. A:217 G"
+reason = "rigid interaction cluster: 2 anchored of 2 unpaired nucleotides, 5 H-bonds, 1 stacks"
+sequence = "CUGG"
+sites = [211, 212, 215, 216]
+
+[[lock]]
+from = "A:277 C .. A:282 G"
+reason = "rigid interaction cluster: 3 anchored of 3 unpaired nucleotides, 7 H-bonds, 1 stacks"
+sequence = "CUUCGG"
+sites = [276, 277, 278, 279, 280, 281]
+
+[[lock]]
+from = "A:306 C .. A:311 G"
+reason = "rigid interaction cluster: 2 anchored of 2 unpaired nucleotides, 5 H-bonds, 1 stacks"
+sequence = "CUGG"
+sites = [305, 306, 309, 310]
+
+[[lock]]
+from = "A:336 G .. A:341 C"
+reason = "rigid interaction cluster: 2 anchored of 2 unpaired nucleotides, 6 H-bonds, 1 stacks"
+sequence = "GUGC"
+sites = [335, 336, 339, 340]
 
 [[not_a_loop]]
 fwd = [27, 32]
@@ -119,6 +173,7 @@ path = "/Users/cgeary/ClaudeScience/RNAmodeling/RCSB Origami/8bu8 double PXT 6.5
 rnatwine = "0.3.0"
 
 [summary]
+cage = "cores"
 connector_sites = 0
 link_median_A = 1.609
 links_stretched = 0

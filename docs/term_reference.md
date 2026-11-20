@@ -1785,6 +1785,14 @@ propeller, no curl, no crossover-bend record in the final stage. The junction is
 every nucleotide has (backbone, stacking struts, bending, twist, exclusion). There is no hinge term
 and no new stiffness.
 
+A crossover junction that an import's lock holds is out of the family as well, whatever its loop
+(`NaturalJunctions::held`): the strand step that joins its two stacks has a lock nucleotide, or a
+nucleotide of a run the import annotator added, or is a step of an imported natural junction
+(`RelaxationCase::junction_kept`). The structure gave the junction its geometry. This reaches what the loop rule does not: a
+bulge that kinks a helix far enough to be read as a crossover (the 3-nt bulge 17-19 of the pRNA's
+H1, 56 deg between its two stacks), and the crossover-bend records at a locked core. The step
+itself rests at its built length (physics.md, "Junctions a lock holds").
+
 - Origami crossovers are perfect junctions, four (or six) stems with no unpaired nucleotide:
   every ROAD tile, PX motif and pyFuRNAce bundle in the harness set (census over 32 designs:
   none is natural). A natural junction with no unpaired nucleotide (a perfect four-way junction
@@ -1794,7 +1802,10 @@ and no new stiffness.
 - Reached in the set: the TO1-2 tRNA units (one loop, 5 stems and 3 unpaired, one crossover
   junction each), the pRNA monomer, and the ROCK ribozyme cores. The ROCK models carry no
   crossover-family record at those junctions, so they are unchanged.
-- The CLI reports it on one `natural junctions` line.
+- Held junctions in the library: the bulge kinks of the pRNA monomer (7JQQ chain K) and the
+  locked cores of the FMN riboswitch trimer, whose final stage loses three crossover-bend
+  records (42.90 to 28.00 pN nm; the relax before that stage is the same, 27.05).
+- The CLI reports both on one `natural junctions` line.
 
 ### `klformed.rs`: open/closed classification
 

@@ -6,6 +6,56 @@ CI and publishes the wheels (`.github/workflows/`).
 
 ## Unreleased
 
+- **Only H-bonds and stacks lock an imported core; an imported junction keeps its own steps.**
+  - *Importer.* `rnatwine import --cage cores` (the default) locks the rigid clusters of the
+    H-bond and stack network and ligand pockets, and nothing else. A base contact that passes
+    neither the H-bond nor the stack test no longer locks. A junction whose helices are not
+    H-bonded or stacked to one another is therefore left free to pivot: the three-way junction
+    of the pRNA (7JQQ chain K), whose strands only touch. The 1SER tRNA unit imports with two
+    interleaved locks of 18 and 9 nucleotides (it had one of 31), 7JQQ chain K with eight
+    locks over 41 nucleotides, none joining two helices of its junction. `contacts` and
+    `interactions` are unchanged.
+  - *Model.* A crossover step keeps its built length, and its junction takes no
+    crossover-angle, propeller, curl or crossover-bend record, when the import shaped it: a
+    step with an import's lock nucleotide at either end (before, only one lying in a helix),
+    and every step of an imported natural junction (three or more stems around unpaired
+    nucleotides), locked or not. Before, step 96-97 at the pRNA junction was stretched from
+    0.582 nm to the origami crossover's 0.920 nm, which turned H1 against the junction, and a
+    3-nt bulge that kinks H1 was read as a crossover and took the final stage's 16° propeller
+    offset.
+  - *Library.* All 65 imported designs carry the lock files and manifest of a new import
+    under this rule; each new import reproduces the design's other files, so no `.dat`, `.top`
+    or loop file changes. Beside the 18 tRNA units and the two pRNA units, 25 designs change
+    locks: the 13 ROAD fibers, `5HTA_TC`, the two nanorings and the strip gain tetraloop locks
+    (4 to 12 nucleotides each), `CZB12b11` gains two 9-nucleotide locks, the five `RA_*` tiles
+    one 9-nucleotide lock at the right-angle motif, `8BTZ_PXT` goes from 2 locks to 9 and
+    `8BU8_2PXT` from 4 to 13. The `tR_*` and `w3_*` tiles keep their lock, `8BU8_2PXT_int`
+    keeps the `interactions` scheme it records, and 11 kissing-loop tiles have no lock before
+    or after. The library cases of those 25 designs are not measured in this entry. The five
+    pRNA ring starts (`starts/prna/career_ring_starts/`) are star
+    rings of the unit as built (ring 5 from rigid units placed on the old ring-5 result, the
+    other sizes from that unit pose at 360/N degrees), and the ring-opened chain starts are
+    regenerated from them. `figures.csv` and `designs.csv` note the changes.
+  - Measured on this build with this library. pRNA rings 3 to 7: 301.86, 402.48, 503.11,
+    603.73, 704.35 (`converged`, no hard clash, every loop formed), 100.62 per join whatever
+    the size, the H1 arms pointing outward in the ring plane; the arm direction comes from the
+    start (a ring with its arms folded inward has the same energy). Chains 3 to 7: 201.24 to
+    603.73 from either start. tRNA antiprisms: `to12_hier` 327.83 (`converged_newton`),
+    `to12_hs` 383.21, `to12_hsq` 327.87, `to34_ctl` and `to34_letters` 327.71 (`converged`), no
+    hard clash, 12 of 12 loops, arm-on-tail bends 4.1-4.8°, units 0.29-0.34 nm rms from their
+    built shape (they were 351.31, 413.71, 351.39 and 351.17 with the 31-nucleotide lock).
+    Other designs with locks, against the last build: FMN riboswitch trimer 42.90 to 28.00,
+    TetGI-T trimer 30.12 to 24.71, TetGI-D dimer 28.04 to 28.26 (`converged_newton`); AzoGI-T
+    and the 12 tR and w3 square cases unchanged.
+  - *Not done: the pRNA foot starts.* The 19 `starts/prna_foot/` files are as they were, built
+    on the old rings. Of the 19 cases 12 converge, 4 end `stalled` and 3 `abnormal` (foot-3
+    flat, foot-5 bend30, foot-6 bend30); the three foot-4 cases converge near 1,620-1,640,
+    twice their joins' 805. They need rebuilding on the new rings.
+  *Code:* `import::CageScheme::Cores`, `idealize::{natural_junction_nts,
+  IdealizeReport::junction_kept}`, `RelaxationCase::junction_kept`,
+  `natural::{NaturalJunctions::held, natural_junctions}`. docs/pdb_import.md ("Locks",
+  "Imported helices"), docs/physics.md ("Junctions a lock holds"), docs/term_reference.md
+  ("natural junctions").
 - **Imported connector tails are placed on their helix.** When a design with imported
   coordinates is read, a connector site that is a single-stranded tail (it leaves the end of a
   helix and its strand pairs nowhere after it) is placed on the ideal continuation of that

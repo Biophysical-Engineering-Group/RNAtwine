@@ -1,0 +1,50 @@
+# RNAtwine import locks: regions held at their imported geometry. Delete a [[lock]] to free it.
+[[lock]]
+contacts = [[25, 26], [25, 30], [26, 29]]
+reason = "rigid interaction cluster: 2 anchored of 2 unpaired nucleotides, 5 H-bonds, 1 stacks"
+sites = [25, 26, 29, 30]
+
+[[lock]]
+contacts = [[42, 53], [42, 67], [63, 64], [63, 68], [64, 67]]
+reason = "rigid interaction cluster: 2 anchored of 2 unpaired nucleotides, 9 H-bonds, 1 stacks"
+sites = [42, 53, 63, 64, 67, 68]
+
+[[lock]]
+contacts = [[45, 46], [45, 50], [46, 49]]
+reason = "rigid interaction cluster: 2 anchored of 2 unpaired nucleotides, 6 H-bonds, 1 stacks"
+sites = [45, 46, 49, 50]
+
+[[lock]]
+contacts = [[91, 102], [91, 116], [112, 113], [112, 117], [113, 116]]
+reason = "rigid interaction cluster: 2 anchored of 2 unpaired nucleotides, 9 H-bonds, 1 stacks"
+sites = [91, 102, 112, 113, 116, 117]
+
+[[lock]]
+contacts = [[94, 95], [94, 99], [95, 98]]
+reason = "rigid interaction cluster: 2 anchored of 2 unpaired nucleotides, 5 H-bonds, 1 stacks"
+sites = [94, 95, 98, 99]
+
+[[lock]]
+contacts = [[436, 437], [436, 441], [437, 440]]
+reason = "rigid interaction cluster: 2 anchored of 2 unpaired nucleotides, 6 H-bonds, 1 stacks"
+sites = [436, 437, 440, 441]
+
+[[lock]]
+contacts = [[454, 467], [454, 481], [477, 478], [477, 482], [478, 481]]
+reason = "rigid interaction cluster: 2 anchored of 2 unpaired nucleotides, 10 H-bonds, 1 stacks"
+sites = [454, 467, 477, 478, 481, 482]
+
+[[lock]]
+contacts = [[458, 459], [458, 463], [459, 462]]
+reason = "rigid interaction cluster: 2 anchored of 2 unpaired nucleotides, 5 H-bonds, 1 stacks"
+sites = [458, 459, 462, 463]
+
+[[lock]]
+contacts = [[505, 516], [505, 530], [526, 527], [526, 531], [527, 530]]
+reason = "rigid interaction cluster: 2 anchored of 2 unpaired nucleotides, 10 H-bonds, 1 stacks"
+sites = [505, 516, 526, 527, 530, 531]
+
+[[lock]]
+contacts = [[508, 509], [508, 513], [509, 512]]
+reason = "rigid interaction cluster: 2 anchored of 2 unpaired nucleotides, 5 H-bonds, 1 stacks"
+sites = [508, 509, 512, 513]

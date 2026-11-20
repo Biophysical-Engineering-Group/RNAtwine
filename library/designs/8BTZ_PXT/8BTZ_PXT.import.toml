@@ -40,16 +40,58 @@ range = [214, 217]
 sequence = "UUCG"
 
 [[lock]]
-from = "A:39 U .. A:194 U"
-reason = "6 crossing pair(s) 39-44 / 187-192 between unpaired runs, which no stem or loop holds"
-sequence = "UCUCAUAUUUAUGAGU"
-sites = [38, 39, 40, 41, 42, 43, 44, 45, 186, 187, 188, 189, 190, 191, 192, 193]
+from = "A:18 A .. A:23 U"
+reason = "rigid interaction cluster: 2 anchored of 2 unpaired nucleotides, 3 H-bonds, 1 stacks"
+sequence = "AUGU"
+sites = [17, 18, 21, 22]
 
 [[lock]]
-from = "A:67 A .. A:162 A"
-reason = "6 crossing pair(s) 67-72 / 155-160 between unpaired runs, which no stem or loop holds"
-sequence = "AGUCCUUAAAAGGACA"
-sites = [66, 67, 68, 69, 70, 71, 72, 73, 154, 155, 156, 157, 158, 159, 160, 161]
+from = "A:39 U .. A:187 U"
+reason = "rigid interaction cluster: 12 anchored of 12 unpaired nucleotides, 20 H-bonds, 11 stacks"
+sequence = "UGUCCUUAAAGGACAU"
+sites = [38, 67, 68, 69, 70, 71, 72, 73, 155, 156, 157, 158, 159, 160, 161, 186]
+
+[[lock]]
+from = "A:40 C .. A:194 U"
+reason = "rigid interaction cluster: 6 anchored of 6 unpaired nucleotides, 10 H-bonds, 5 stacks"
+sequence = "CUCAGAGU"
+sites = [39, 40, 41, 154, 190, 191, 192, 193]
+
+[[lock]]
+from = "A:43 A .. A:190 U"
+reason = "rigid interaction cluster: 6 anchored of 6 unpaired nucleotides, 8 H-bonds, 4 stacks"
+sequence = "AUAUAUAU"
+sites = [42, 43, 44, 45, 66, 187, 188, 189]
+
+[[lock]]
+from = "A:54 U .. A:59 A"
+reason = "rigid interaction cluster: 2 anchored of 2 unpaired nucleotides, 3 H-bonds, 2 stacks"
+sequence = "UUGA"
+sites = [53, 54, 57, 58]
+
+[[lock]]
+from = "A:91 U .. A:96 A"
+reason = "rigid interaction cluster: 2 anchored of 2 unpaired nucleotides, 3 H-bonds, 2 stacks"
+sequence = "UUGA"
+sites = [90, 91, 94, 95]
+
+[[lock]]
+from = "A:132 G .. A:137 C"
+reason = "rigid interaction cluster: 2 anchored of 2 unpaired nucleotides, 4 H-bonds, 2 stacks"
+sequence = "GUGC"
+sites = [131, 132, 135, 136]
+
+[[lock]]
+from = "A:172 G .. A:177 C"
+reason = "rigid interaction cluster: 2 anchored of 2 unpaired nucleotides, 4 H-bonds, 2 stacks"
+sequence = "GUGC"
+sites = [171, 172, 175, 176]
+
+[[lock]]
+from = "A:214 G .. A:219 C"
+reason = "rigid interaction cluster: 2 anchored of 2 unpaired nucleotides, 4 H-bonds, 2 stacks"
+sequence = "GUGC"
+sites = [213, 214, 217, 218]
 
 [[not_a_loop]]
 fwd = [39, 44]
@@ -75,6 +117,7 @@ path = "/Users/cgeary/ClaudeScience/RNAmodeling/RCSB Origami/8btz PXT 5.39A.cif"
 rnatwine = "0.3.0"
 
 [summary]
+cage = "cores"
 connector_sites = 0
 link_median_A = 1.606
 links_stretched = 0
