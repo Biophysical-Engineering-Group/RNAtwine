@@ -6,6 +6,16 @@ CI and publishes the wheels (`.github/workflows/`).
 
 ## Unreleased
 
+- **pRNA foot starts rebuilt on the star rings.**
+  - *Library.* The 19 foot-to-foot starts (`starts/prna_foot/`) are rebuilt by the manuscript's
+    generator (`build_shu2013_footfoot_starts.py`) from rings 3 to 7 relaxed on this build from
+    the star ring starts. From the earlier rings the generator reproduces the 19 earlier starts
+    byte for byte. `figures.csv` notes the change. No source file changes.
+  - Measured on this build with this library, the 19 foot cases: 12 converge (`converged` or
+    `converged_newton`) and 7 stall, none ends abnormal (with the earlier starts 12 converged,
+    4 stalled and 3 ended abnormal), no hard clash, every loop formed. Energies: foot 3 603.73,
+    foot 4 804.97 to 809.52, foot 5 1006.21 to 1009.24, foot 6 1207.45 to 1210.48, foot 7
+    1408.70 to 1411.73, that is 100.62 per ring join (the foot-4 cases were 1618.86 to 1644.01).
 - **Only H-bonds and stacks lock an imported core; an imported junction keeps its own steps.**
   - *Importer.* `rnatwine import --cage cores` (the default) locks the rigid clusters of the
     H-bond and stack network and ligand pockets, and nothing else. A base contact that passes
