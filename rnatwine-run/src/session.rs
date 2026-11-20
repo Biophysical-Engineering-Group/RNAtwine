@@ -5811,7 +5811,8 @@ pub fn write_spread_csv(
 /// The B-factor column of the PDB at `path` set to each nucleotide's harmonic RMSF in A
 /// (residues in the order written are the nucleotides in order), with a REMARK saying it is not
 /// a B-factor. [`PDB_RMSF_SENTINEL_A`] marks an undetermined nucleotide and one beyond the
-/// column. Returns the nucleotides so marked.
+/// column. An mmCIF file (one with an `_atom_site` loop) gets the same values in
+/// `B_iso_or_equiv` (`set_cif_rmsf_column`). Returns the nucleotides so marked.
 pub fn set_pdb_rmsf_column(
     path: &Path,
     spread: &rnatwine_core::solve::modes::Spread,
@@ -5819,6 +5820,11 @@ pub fn set_pdb_rmsf_column(
     let rmsf_nm = &spread.rmsf_nm;
     let text =
         std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    // The PDB pass reads fixed columns, which an mmCIF row does not have: it would match no
+    // atom and leave every B-factor at zero.
+    if text.lines().any(|l| l.starts_with("_atom_site.")) {
+        return set_cif_rmsf_column(path, &text, spread);
+    }
     let mut out = String::with_capacity(text.len() + 200);
     let mut residue: Option<String> = None;
     let mut k: usize = 0;
@@ -5869,6 +5875,91 @@ pub fn set_pdb_rmsf_column(
             path.display(),
             k + 1,
             rmsf_nm.len()
+        );
+    }
+    std::fs::write(path, out).with_context(|| format!("writing {}", path.display()))?;
+    Ok(capped.len())
+}
+
+/// [`set_pdb_rmsf_column`] for mmCIF: each atom row's `B_iso_or_equiv` set to the RMSF of the
+/// nucleotide its `label_seq_id` names (the writer's index plus one), with comment lines before
+/// the atom loop saying the column is not a B-factor. Rows are rejoined with single spaces, as
+/// [`rnatwine_pdb::write::write_cif`] writes them.
+fn set_cif_rmsf_column(
+    path: &Path,
+    text: &str,
+    spread: &rnatwine_core::solve::modes::Spread,
+) -> Result<usize> {
+    let lines: Vec<&str> = text.lines().collect();
+    let Some(first) = lines.iter().position(|l| l.starts_with("_atom_site.")) else {
+        bail!("{} has no _atom_site loop", path.display());
+    };
+    let mut cols: Vec<&str> = Vec::new();
+    let mut body = first;
+    while body < lines.len() && lines[body].starts_with("_atom_site.") {
+        cols.push(&lines[body].trim()["_atom_site.".len()..]);
+        body += 1;
+    }
+    let col = |name: &str| {
+        cols.iter()
+            .position(|c| *c == name)
+            .with_context(|| format!("{} has no _atom_site.{name}", path.display()))
+    };
+    let (i_b, i_seq) = (col("B_iso_or_equiv")?, col("label_seq_id")?);
+    // A comment inside the loop would end it for a reader that stops at `#`, so the note goes
+    // before the loop's own `loop_`.
+    let note_at =
+        lines[..first].iter().rposition(|l| l.trim_start().starts_with("loop_")).unwrap_or(first);
+    let mut out = String::with_capacity(text.len() + 200);
+    let mut seen = BTreeSet::new();
+    let mut capped = BTreeSet::new();
+    for (j, line) in lines.iter().enumerate() {
+        if j == note_at {
+            out.push_str("# B_iso_or_equiv: HARMONIC RMSF AT 310 K IN ANGSTROM, NOT A B-FACTOR\n");
+            out.push_str(&format!(
+                "# {PDB_RMSF_SENTINEL_A:.2}: NOT DETERMINED (A LOOSE MODE BELOW 1E-4 PN/NM, OR RMSF >= 100 NM)\n"
+            ));
+        }
+        let t = line.trim_start();
+        if j < body || !(t.starts_with("ATOM ") || t.starts_with("HETATM ")) {
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
+        let f: Vec<&str> = line.split_whitespace().collect();
+        if f.len() != cols.len() {
+            bail!(
+                "{}: an atom row of {} fields for {} columns",
+                path.display(),
+                f.len(),
+                cols.len()
+            );
+        }
+        let i =
+            f[i_seq].parse::<usize>().ok().and_then(|s| s.checked_sub(1)).with_context(|| {
+                format!("{}: label_seq_id {:?} is not a residue", path.display(), f[i_seq])
+            })?;
+        let Some(&r) = spread.rmsf_nm.get(i) else {
+            bail!("{} names nucleotide {} of {}", path.display(), i + 1, spread.rmsf_nm.len());
+        };
+        let mut b = 10.0 * r;
+        if b >= PDB_RMSF_SENTINEL_A || spread.undetermined.get(i).copied().unwrap_or(false) {
+            b = PDB_RMSF_SENTINEL_A;
+            capped.insert(i);
+        }
+        let value = format!("{b:.2}");
+        let row: Vec<&str> =
+            f.iter().enumerate().map(|(c, v)| if c == i_b { value.as_str() } else { *v }).collect();
+        seen.insert(i);
+        out.push_str(&row.join(" "));
+        out.push('\n');
+    }
+    if seen.len() != spread.rmsf_nm.len() {
+        bail!(
+            "{} has {} residues for {} nucleotides",
+            path.display(),
+            seen.len(),
+            spread.rmsf_nm.len()
         );
     }
     std::fs::write(path, out).with_context(|| format!("writing {}", path.display()))?;

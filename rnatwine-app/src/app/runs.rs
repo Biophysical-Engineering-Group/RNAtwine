@@ -212,7 +212,7 @@ impl RnatwineApp {
                 }
                 PdbNews::Written(Err(e)) => {
                     self.load_error = Some(e);
-                    self.status = format!("run #{id}: the PDB was not written");
+                    self.status = format!("run #{id}: the full-atom structure was not written");
                 }
                 PdbNews::Bfactor(line) => self.status.push_str(&format!(". {line}")),
             }
@@ -585,24 +585,36 @@ impl RnatwineApp {
                     )),
                 )
                 .on_hover_text(if cached {
-                    "Writes the full-atom structure already built for this run."
+                    "Writes the full-atom structure already built for this run, as .pdb or as \
+                     mmCIF (.cif), which an assembly too large for PDB's columns needs."
                 } else {
-                    "Builds the full-atom structure of this run and writes it."
+                    "Builds the full-atom structure of this run and writes it, as .pdb or as \
+                     mmCIF (.cif), which an assembly too large for PDB's columns needs."
                 })
                 .clicked();
             if export {
+                // The name's extension picks the format; mmCIF is offered first when PDB's
+                // chain, residue or atom fields would clamp or wrap on this structure.
+                let fits =
+                    rnatwine_pdb::write::pdb_holds(run.case.strands.n_nt(), run.case.strands.len());
+                let (ext, first, second) = if fits {
+                    ("pdb", ("PDB", "pdb"), ("mmCIF", "cif"))
+                } else {
+                    ("cif", ("mmCIF", "cif"), ("PDB", "pdb"))
+                };
                 pdb_to = rfd::FileDialog::new()
-                    .add_filter("PDB", &["pdb"])
+                    .add_filter(first.0, &[first.1])
+                    .add_filter(second.0, &[second.1])
                     .set_file_name(match geometry {
-                        session::Geometry::Built => format!("{name}_run{id}.initial.pdb"),
-                        session::Geometry::Relaxed => format!("{name}_run{id}.pdb"),
+                        session::Geometry::Built => format!("{name}_run{id}.initial.{ext}"),
+                        session::Geometry::Relaxed => format!("{name}_run{id}.{ext}"),
                     })
                     .save_file();
             }
         }
         self.relaxed_json_button = json;
         if let Some(j) = &self.runs.pdb {
-            let line = format!("Writing run #{}'s full-atom PDB...", j.id);
+            let line = format!("Writing run #{}'s full-atom structure...", j.id);
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label(line);

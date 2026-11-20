@@ -6,6 +6,14 @@ CI and publishes the wheels (`.github/workflows/`).
 
 ## Unreleased
 
+- **mmCIF from the app.** The Export page's full-atom export offers mmCIF (`.cif`) beside `.pdb`,
+  and proposes mmCIF for a structure whose strands, residues or atoms do not fit PDB's columns
+  (`rnatwine_pdb::write::pdb_holds`).
+- Fixed: the thermal fluctuation written into the B-factor column reaches an mmCIF file too
+  (`B_iso_or_equiv`). Before, `relax --pdb out.cif` and the app left the column at zero while
+  reporting it filled.
+- Fixed: the status line no longer counts designs "needing a reference" under the standard
+  kissing-loop template, which never reads a reference design.
 - **Panel layout and loop handles.** The A/B comparison's two tables fit the side panel: the
   values keep their width and the metrics' names and the loop table's headings wrap, where the
   tables ran past the panel's edge and cut the B column. The Import structure window opens as

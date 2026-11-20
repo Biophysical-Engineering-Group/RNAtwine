@@ -280,6 +280,10 @@ carries the same column as `rnatwine relax --pdb`: the harmonic RMSF in A, with 
 REMARK 3 records, and 999.99 for a nucleotide the spread does not determine
 (`session::set_pdb_rmsf_column`). The file is written first and the column filled in when the
 flexibility is known; the status line says when. A PDB of the initial geometry is left alone.
+The export dialog offers `.pdb` and mmCIF (`.cif`); the name's extension picks the writer, and
+mmCIF is proposed first when the structure's strands, residues or atoms would clamp or wrap a PDB
+field (`rnatwine_pdb::write::pdb_holds`). In an mmCIF file the RMSF goes into `B_iso_or_equiv`,
+with two comment lines before the atom loop in place of the REMARK records.
 
 ### Theme
 

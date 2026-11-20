@@ -27,6 +27,22 @@ pub enum Restraint {
 /// 62 entries; the index is clamped, not wrapped, so strand 63+ all write as `9`.
 pub const CHAIN_LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 
+/// Heavy atoms of the heaviest RNA nucleotide (guanosine with its phosphate), the per-residue
+/// bound [`pdb_holds`] counts with.
+pub const MAX_HEAVY_ATOMS_PER_NT: usize = 23;
+
+/// Whether the PDB format holds a structure of `n_nt` nucleotides on `n_strands` strands with
+/// no field clamped or wrapped (see [`render_cif`] for the three limits): one chain letter per
+/// strand from [`CHAIN_LETTERS`], residue numbers below 10000, and atom serials below 100000
+/// even if every nucleotide were the heaviest and each strand ended with a TER record. When
+/// this is false, write mmCIF.
+#[must_use]
+pub fn pdb_holds(n_nt: usize, n_strands: usize) -> bool {
+    n_strands <= CHAIN_LETTERS.len()
+        && n_nt < 10_000
+        && n_nt * MAX_HEAVY_ATOMS_PER_NT + n_strands < 100_000
+}
+
 /// Render the ATOM records to a string; returns `(text, n_atoms)`.
 ///
 /// `chain_breaks` gives the FIRST index of each new chain.
@@ -293,6 +309,15 @@ pub fn write_pdb(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pdb_holds_a_tile_and_not_an_assembly_past_any_of_its_three_fields() {
+        assert!(pdb_holds(720, 1), "a tile");
+        assert!(pdb_holds(4_300, 62), "4300 nt on 62 strands fits every field");
+        assert!(!pdb_holds(720, 63), "a 63rd strand has no chain letter");
+        assert!(!pdb_holds(10_000, 1), "residue 10000 wraps");
+        assert!(!pdb_holds(4_400, 1), "4400 nt can pass 99999 atoms");
+    }
 
     #[test]
     fn a_model_beyond_the_columns_is_centred_and_says_so_and_one_within_is_untouched() {

@@ -1897,6 +1897,36 @@ fn the_pdb_b_column_holds_the_rmsf_in_angstrom_and_marks_the_undetermined() {
     assert_eq!(rows[2], "1,0,0.200000,2.000,1");
 }
 
+#[test]
+fn an_mmcif_b_column_holds_the_rmsf_and_the_file_still_reads() {
+    let d = scratch("rmsf_column_cif");
+    let cif = d.join("three.cif");
+    let at = |names: &[&str], x: f64| {
+        Some(names.iter().map(|n| ((*n).to_string(), [x, 0.0, 0.0])).collect::<Vec<_>>())
+    };
+    let atoms = vec![at(&["P", "C1'"], 0.0), at(&["P", "C1'"], 6.0), at(&["P", "C1'"], 12.0)];
+    rnatwine_pdb::write::write_cif(&cif, &atoms, &['G', 'C', 'A'], &[0], "t", &BTreeMap::new())
+        .expect("write");
+    let spread = rnatwine_core::solve::modes::Spread {
+        rmsf_nm: vec![0.123, 0.2, 150.0],
+        modes: Vec::new(),
+        undetermined: vec![false, true, false],
+    };
+    let marked = set_pdb_rmsf_column(&cif, &spread).expect("column");
+    assert_eq!(marked, 2);
+    let text = std::fs::read_to_string(&cif).expect("read");
+    assert!(text.contains("NOT A B-FACTOR"), "{text}");
+    // B_iso_or_equiv is the thirteenth column the writer declares.
+    let b: Vec<&str> = text
+        .lines()
+        .filter(|l| l.starts_with("ATOM "))
+        .map(|l| l.split_whitespace().nth(12).expect("a B column"))
+        .collect();
+    assert_eq!(b, ["1.23", "1.23", "999.99", "999.99", "999.99", "999.99"]);
+    let back = rnatwine_pdb::pdbread::read_structure(&text).expect("still reads as mmCIF");
+    assert_eq!(back.residues.len(), 3, "the note before the loop does not cut the atoms");
+}
+
 /// The ring start (`assembly_expand`, the ring-start search's `Ring`, run with
 /// `assembly_belt = false`) is a start only: its relaxed coordinates score, under the run's
 /// own flags (the belt on), to the energy its relax reports. Before 2026-11-04 the ring step

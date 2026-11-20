@@ -775,7 +775,8 @@ impl RnatwineApp {
             )
         } else {
             let mut s = format!("{}: {n} design(s)", dir.display());
-            if n_ref > 0 {
+            // Only a template that reads a reference design (not the standard setting) needs one.
+            if n_ref > 0 && !self.flags.kl_template_source.is_self_contained() {
                 s.push_str(&format!(", {n_ref} needing a reference"));
             }
             if n_bad > 0 {
@@ -1757,8 +1758,11 @@ impl RnatwineApp {
         };
         match session::export_pdb_from_placed(&s.files, &s.case, &v.placed, &s.flags, path) {
             Ok(e) => {
-                self.status =
-                    format!("PDB written to {} ({:.0} ms)", path.display(), e.timings.pdb_total_ms);
+                self.status = format!(
+                    "Full-atom structure written to {} ({:.0} ms)",
+                    path.display(),
+                    e.timings.pdb_total_ms
+                );
                 self.last_export = Some(e);
                 if self.atoms_geometry() == session::Geometry::Relaxed {
                     self.flex_pdb = Some(path.to_path_buf());
