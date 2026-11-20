@@ -28,6 +28,10 @@
 //!    quaternions, triangular weights peaking at the window centre). Base-level scatter goes; a
 //!    bend at the scale of a turn and above stays, spread over about a turn. Each pair is placed
 //!    whole from its frame, its orientations (`a1`, `a3`) set as pyFuRNAce draws them.
+//! 4. **Tails.** A connector site that is a single-stranded tail, running from the end of a
+//!    run straight out to its strand's end, is placed on the ideal continuation of that run
+//!    ([`place_tail`]): a duplex join pairs it into a helix stacked on the run, and a tail
+//!    left where the structure had it sits off the idealized run's axis and bends the join.
 //!
 //! Only nucleotides with imported coordinates are read: every nucleotide of a design with an
 //! import manifest (`<stem>.import.toml`), and the nucleotides of a pyFuRNAce blueprint's
@@ -55,6 +59,9 @@ pub const WINDOW_BP: usize = 11;
 
 /// Shortest run that is a helix, base pairs.
 pub const MIN_RUN_BP: usize = 2;
+
+/// End pairs of a run that a tail's continuation is fitted on (fewer on a shorter run).
+pub const TAIL_FIT_BP: usize = 3;
 
 /// A run the annotator found on the imported coordinates that the design does not declare.
 #[derive(Debug, Clone, PartialEq)]
@@ -89,6 +96,10 @@ pub struct IdealizeReport {
     /// Motif-lock nucleotides that lie in a run, ascending: kept in their lock, caged at their
     /// idealized positions.
     pub lock_on_helix: Vec<usize>,
+    /// Connector sites placed on the ideal continuation of the run they leave, `(first, last)`,
+    /// and the largest displacement of their nucleotides, nm.
+    pub tails: Vec<(usize, usize)>,
+    pub tail_moved_max_nm: f64,
     /// Nucleotides of added runs and lock nucleotides that lie in a run, ascending: their
     /// crossover steps keep their built length ([`crate::model::build::CaseInputs::junction_kept`]).
     pub junction_kept: Vec<usize>,
@@ -113,7 +124,7 @@ impl IdealizeReport {
         Some(format!(
             "imported helices: {} cWW run(s) on {} imported nt; {} added by the annotator ({} crossing{}); \
              {} idealized ({} nt moved, rms {:.3} nm, max {:.3} nm; worst run fit {:.3} nm), {} within {} nm kept; \
-             {} motif-lock nt caged at their idealized positions",
+             {} motif-lock nt caged at their idealized positions{}",
             self.runs,
             self.imported_nt,
             self.added.len(),
@@ -127,6 +138,19 @@ impl IdealizeReport {
             self.runs_kept,
             DRAWN_FIT_RMS_NM,
             self.lock_on_helix.len(),
+            if self.tails.is_empty() {
+                String::new()
+            } else {
+                let sites: Vec<String> =
+                    self.tails.iter().map(|&(a, b)| format!("{a}-{b}")).collect();
+                format!(
+                    "; {} single-stranded connector tail(s) placed on their helix's ideal \
+                     continuation ({}; moved up to {:.3} nm)",
+                    self.tails.len(),
+                    sites.join(", "),
+                    self.tail_moved_max_nm
+                )
+            },
         ))
     }
 }
@@ -364,6 +388,92 @@ fn place_run_min(
     Some((out, rms))
 }
 
+/// One nucleotide of a placed tail: `(index, site nm, orientations)`; `None` keeps the
+/// nucleotide's own `a1` and `a3`.
+pub type PlacedTail = (usize, Vec3, Option<(Vec3, Vec3)>);
+
+/// Where connector site `site` (`(first, last)`) goes when it is a single-stranded tail: it
+/// follows (or precedes) the end pair of one of `runs` on its own strand and runs out to the
+/// strand's end without pairing again (`paired` by nucleotide, `linked[i]` the covalent step
+/// `i -> i + 1`). Its nucleotides take the sites and orientations that strand would have were
+/// the run to go on: the ideal duplex fitted on the run's last [`TAIL_FIT_BP`] pairs at `pos`
+/// (nm) and continued one pair per nucleotide. The strand's remaining nucleotides beyond the
+/// site (a flap) move with the site's far end, unturned. `None` for any other site.
+#[must_use]
+pub fn place_tail(
+    pos: &[Vec3],
+    runs: &[Vec<(usize, usize)>],
+    site: (usize, usize),
+    linked: &[bool],
+    paired: &[bool],
+    p: HelixParams,
+) -> Option<Vec<PlacedTail>> {
+    let (a, b) = site;
+    let n = pos.len();
+    if a > b || b >= n || (a..=b).any(|x| paired[x]) {
+        return None;
+    }
+    let step = |i: usize| linked.get(i).copied().unwrap_or(false);
+    // The strand's end on the far side of the site, and whether it gets there unpaired.
+    let mut end3 = b;
+    while end3 + 1 < n && step(end3) {
+        end3 += 1;
+    }
+    let mut end5 = a;
+    while end5 > 0 && step(end5 - 1) {
+        end5 -= 1;
+    }
+    let out3 = a > 0 && step(a - 1) && paired[a - 1] && (b + 1..=end3).all(|x| !paired[x]);
+    let out5 = b + 1 < n && step(b) && paired[b + 1] && (end5..a).all(|x| !paired[x]);
+    if out3 == out5 {
+        return None;
+    }
+    // The run's end pairs, the tail's strand first and ascending, as a run lists its pairs.
+    let anchor = if out3 { a - 1 } else { b + 1 };
+    let run = runs.iter().find(|r| r.iter().any(|&(i, j)| i == anchor || j == anchor))?;
+    let k = TAIL_FIT_BP.min(run.len());
+    let flip = |q: &[(usize, usize)]| q.iter().rev().map(|&(i, j)| (j, i)).collect::<Vec<_>>();
+    let last = run.len() - 1;
+    let ends: Vec<(usize, usize)> = match (out3, anchor) {
+        (true, x) if x == run[last].0 => run[last + 1 - k..].to_vec(),
+        (true, x) if x == run[0].1 => flip(&run[..k]),
+        (false, x) if x == run[0].0 => run[..k].to_vec(),
+        (false, x) if x == run[last].1 => flip(&run[last + 1 - k..]),
+        _ => return None,
+    };
+    let plain = fit_run(pos, &ends, p, false)?;
+    let swapped = fit_run(pos, &ends, p, true)?;
+    let swap = swapped.2 < plain.2;
+    let (r, t, _) = if swap { swapped } else { plain };
+    let (a0, b0) = {
+        let (x, y) = ideal_duplex(1, p).ok()?;
+        (x[0], y[0])
+    };
+    let (own, other) = if swap { (b0, a0) } else { (a0, b0) };
+    let tw = p.twist_deg.to_radians();
+    let axis = [r[0][2], r[1][2], r[2][2]];
+    let unit = |v: Vec3| scale(v, 1.0 / norm(v));
+    // Pair `q` of the fitted duplex, counted from the first of `ends`: the tail's strand and
+    // the partner it would have.
+    let at = |q: f64, s: Vec3| {
+        add(mat_vec(&r, add(mat_vec(&rotz(q * tw), s), [0.0, 0.0, q * p.rise])), t)
+    };
+    let m = b - a + 1;
+    let mut out: Vec<PlacedTail> = Vec::with_capacity(m);
+    for d in 0..m {
+        let (g, q) = if out3 { (a + d, (k + d) as f64) } else { (b - d, -1.0 - d as f64) };
+        let (x, y) = (at(q, own), at(q, other));
+        let a1 = unit(sub(y, x));
+        let down = scale(axis, -1.0);
+        let a3 = unit(sub(down, scale(a1, dot(down, a1))));
+        out.push((g, x, Some((a1, a3))));
+    }
+    let (far, flap) = if out3 { (b, b + 1..end3 + 1) } else { (a, end5..a) };
+    let moved = out.iter().find(|w| w.0 == far).map(|w| sub(w.1, pos[far]))?;
+    out.extend(flap.map(|g| (g, add(pos[g], moved), None)));
+    Some(out)
+}
+
 /// Nucleotides with imported coordinates: all of them when the design has an import manifest,
 /// else those of the blueprint cells that carry an import's tag.
 #[must_use]
@@ -412,6 +522,7 @@ pub fn apply(
     pairs: &mut Vec<(usize, usize)>,
     export: Option<&mut Export>,
     kl_nt: &HashSet<usize>,
+    sites: &[(usize, usize)],
     seq: &[char],
     linked: &[bool],
     imported: &[bool],
@@ -473,6 +584,40 @@ pub fn apply(
             conf.a1.set_row(g, a1);
             conf.a3.set_row(g, a3);
         }
+    }
+    // Connector tails, on the runs as placed. A lock's nucleotides stay where the lock has
+    // them, and a nucleotide of a whole kissing loop counts as paired.
+    let in_site = |x: usize| sites.iter().any(|&(a, b)| (a..=b).contains(&x));
+    let mut paired = vec![false; n];
+    for &(i, j) in pairs.iter() {
+        paired[i] = true;
+        paired[j] = true;
+    }
+    for &x in kl_nt.iter().filter(|&&x| x < n && !in_site(x)) {
+        paired[x] = true;
+    }
+    let locked: BTreeSet<usize> = export
+        .as_deref()
+        .map(|e| {
+            let cells = e.cells.iter().filter(|c| c.measured || !c.autopairing);
+            cells.flat_map(|c| c.sites.iter().copied()).collect()
+        })
+        .unwrap_or_default();
+    for &site in sites {
+        let now: Vec<Vec3> = conf.pos_nm().rows().collect();
+        let Some(tail) = place_tail(&now, &runs, site, linked, &paired, p) else { continue };
+        if tail.iter().any(|&(g, _, _)| !imported[g] || locked.contains(&g)) {
+            continue;
+        }
+        for (g, x, turned) in tail {
+            rep.tail_moved_max_nm = rep.tail_moved_max_nm.max(norm(sub(x, now[g])));
+            conf.com.set_row(g, scale(x, 1.0 / OXU_TO_NM));
+            if let Some((a1, a3)) = turned {
+                conf.a1.set_row(g, a1);
+                conf.a3.set_row(g, a3);
+            }
+        }
+        rep.tails.push(site);
     }
     if let Some(e) = export {
         let placed: Vec<Vec3> = conf.pos_nm().rows().collect();

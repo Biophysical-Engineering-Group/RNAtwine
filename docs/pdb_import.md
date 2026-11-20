@@ -495,6 +495,21 @@ the imported coordinates is made a helix and placed on the ideal duplex the draw
   frames (quaternion average, triangular weights). Base-level scatter goes; a bend at the scale
   of a turn and above stays. Each pair is placed whole, `a1` along the pair and `a3` along the
   helix axis as pyFuRNAce draws them.
+- **Connector tails.** A connector site (a loop or sticky end the design leaves for another
+  copy to pair) that is a single-stranded tail is placed on the continuation of the helix it
+  leaves (`place_tail`). A tail follows or precedes the end pair of a run on its own strand,
+  and its strand runs from there to its end without pairing again. The ideal duplex is fitted
+  on the run's last `TAIL_FIT_BP` = 3 pairs as placed and continued one pair per nucleotide;
+  each nucleotide of the site takes the site and orientation its strand has there. Nucleotides
+  beyond the site (a flap) move with the site's far end and keep their orientation. A duplex
+  join between copies pairs the tail into a helix stacked on that run, so a tail read off the
+  continuation builds a bend into the join: the tails of the 1SER tRNA units sit 0.22 and
+  0.32 nm off it as imported, and in the TO1-2 antiprism the eight stacks of a variable arm on
+  its tail duplex (four joins) relaxed at a median bend of 26.4 deg with them and 1.7 deg with
+  the tails placed (same lock files). A site with a lock
+  nucleotide, a site inside a loop or between two helices, and a site of a drawn design are
+  left as read. The placement is made when the design is read, so a design folder needs no new
+  import.
 - **Crossover steps at the seam.** A crossover step with a lock nucleotide that lies in a run,
   or one of an added run, rests at its built length rather than `CROSSOVER_REST_NM`:
   such a step is a junction the deposit shaped (see physics.md,
@@ -502,7 +517,9 @@ the imported coordinates is made a helix and placed on the ideal duplex the draw
 
 The report's `motif lock` line gives the counts, for example on the Tetrahymena monomer
 (7EZ0): 24 cWW runs, 3 added (all crossing), 238 nt moved (rms 0.101 nm, max 0.394 nm), 98 lock
-nucleotides caged at their idealized positions.
+nucleotides caged at their idealized positions. A placed tail is named there too, for example
+`1 single-stranded connector tail(s) placed on their helix's ideal continuation (119-124; moved
+up to 0.220 nm)`.
 
 ## Interaction caging (`--cage interactions`; `import.rs`, `rnatwine-pdb/src/contacts.rs`, `rnatwine-core/src/analysis/rigidity.rs`)
 

@@ -331,7 +331,7 @@ fn a_design_with_nothing_imported_is_left_bit_for_bit() {
     let seq: Vec<char> = (0..2 * n).map(|i| if i < n { 'G' } else { 'C' }).collect();
     let imported = imported_nucleotides(2 * n, false, None);
     assert!(imported.iter().all(|&x| !x));
-    let rep = apply(&mut conf, &mut p, None, &HashSet::new(), &seq, &linked_two(n), &imported);
+    let rep = apply(&mut conf, &mut p, None, &HashSet::new(), &[], &seq, &linked_two(n), &imported);
     assert_eq!(rep, IdealizeReport::default());
     assert_eq!(rep.line(), None);
     assert_eq!(p, pairs);
@@ -356,7 +356,7 @@ fn an_imported_design_is_idealized_and_its_annotated_pseudoknot_joins_the_pairs(
     let mut p: Vec<(usize, usize)> = pairs[..6].to_vec();
     let seq: Vec<char> = (0..2 * n).map(|i| if i < n { 'G' } else { 'C' }).collect();
     let imported = imported_nucleotides(2 * n, true, None);
-    let rep = apply(&mut conf, &mut p, None, &HashSet::new(), &seq, &linked_two(n), &imported);
+    let rep = apply(&mut conf, &mut p, None, &HashSet::new(), &[], &seq, &linked_two(n), &imported);
     assert_eq!(rep.imported_nt, 2 * n);
     assert_eq!(rep.added.len(), 1);
     assert_eq!(rep.added[0].pairs, pairs[6..].to_vec());
@@ -368,4 +368,128 @@ fn an_imported_design_is_idealized_and_its_annotated_pseudoknot_joins_the_pairs(
     assert!(rep.moved_max_nm < 0.25, "moved {} nm", rep.moved_max_nm);
     assert_eq!(rep.junction_kept, (6..14).collect::<Vec<_>>());
     assert!(rep.line().expect("imported").contains("1 added by the annotator (0 crossing"));
+}
+
+/// [`tailed_duplex`]'s design: the coordinates, the pairs, the covalent steps, and where the
+/// tail's five nucleotides would sit on the helix's continuation (nm).
+struct TailedDuplex {
+    conf: Configuration,
+    pairs: Vec<(usize, usize)>,
+    linked: Vec<bool>,
+    ideal: Vec<Vec3>,
+}
+
+/// A 6-bp duplex whose strand A runs on 5 nucleotides past the helix: strand A `0..11`
+/// (pairs `0..6`, tail `6..11`), strand B `11..17`. The tail is drawn off the axis.
+fn tailed_duplex() -> TailedDuplex {
+    let (a, b) = ideal_duplex(11, HelixParams::default()).expect("11 bp");
+    let pairs: Vec<(usize, usize)> = (0..6).map(|k| (k, 16 - k)).collect();
+    let mut rows = vec![[0.0; 3]; 17];
+    for k in 0..6 {
+        rows[k] = a[k];
+        rows[16 - k] = b[k];
+    }
+    // Where the strand would go on: the ideal duplex's own next five pairs.
+    let ideal: Vec<Vec3> = a[6..].to_vec();
+    for k in 6..11 {
+        rows[k] = add(a[k], [0.15 * (k - 5) as f64, -0.1, 0.05 * (k - 5) as f64]);
+    }
+    let mut a1 = vec![[1.0, 0.0, 0.0]; 17];
+    let mut a3 = vec![[0.0, 0.0, 1.0]; 17];
+    let placed = place_run_min(&rows, &pairs, HelixParams::default(), -1.0).expect("placed").0;
+    for (g, _, u, w) in placed {
+        a1[g] = u;
+        a3[g] = w;
+    }
+    let oxu: Vec<Vec3> = rows.iter().map(|&x| scale(x, 1.0 / OXU_TO_NM)).collect();
+    let conf = Configuration {
+        com: Positions::from_rows(&oxu),
+        a1: Positions::from_rows(&a1),
+        a3: Positions::from_rows(&a3),
+        box_size: [100.0; 3],
+        time: 0.0,
+    };
+    let linked: Vec<bool> = (0..16).map(|i| i != 10).collect();
+    TailedDuplex { conf, pairs, linked, ideal }
+}
+
+#[test]
+fn a_connector_tail_is_placed_on_the_ideal_continuation_of_the_helix_it_leaves() {
+    let TailedDuplex { mut conf, pairs, linked, ideal } = tailed_duplex();
+    let seq: Vec<char> = "GGGGGGAAAAACCCCCC".chars().collect();
+    let imported = vec![true; 17];
+    let before: Vec<Vec3> = conf.pos_nm().rows().collect();
+    // Without the site named, the tail is an unpaired strand like any other and stays.
+    let mut p = pairs.clone();
+    let mut plain = conf.clone();
+    let rep = apply(&mut plain, &mut p, None, &HashSet::new(), &[], &seq, &linked, &imported);
+    assert!(rep.tails.is_empty());
+    for g in 6..11 {
+        assert_eq!(plain.pos_nm().row(g), before[g]);
+    }
+    // Named, its first four nucleotides take the helix's next four sites and the fifth, a
+    // flap past the site, follows the fourth unturned.
+    let mut p = pairs.clone();
+    let rep = apply(&mut conf, &mut p, None, &HashSet::new(), &[(6, 9)], &seq, &linked, &imported);
+    assert_eq!(rep.tails, vec![(6, 9)]);
+    assert!(rep.tail_moved_max_nm > 0.3, "{}", rep.tail_moved_max_nm);
+    assert!(rep.line().expect("imported").contains("1 single-stranded connector tail(s)"));
+    let after: Vec<Vec3> = conf.pos_nm().rows().collect();
+    for (k, want) in ideal[..4].iter().enumerate() {
+        let d = norm(sub(after[6 + k], *want));
+        assert!(d < 1e-9, "tail nucleotide {}: {d} nm off the continuation", 6 + k);
+        // Oriented as a paired nucleotide of that strand: a1 across the helix, a3 down it.
+        let (a1, a3) = (conf.a1.row(6 + k), conf.a3.row(6 + k));
+        assert!(dot(a1, a3).abs() < 1e-12 && a3[2] < -0.9, "{a1:?} {a3:?}");
+    }
+    let shift = sub(after[9], before[9]);
+    assert!(norm(sub(after[10], add(before[10], shift))) < 1e-12, "the flap follows");
+    for g in (0..6).chain(11..17) {
+        assert!(norm(sub(after[g], before[g])) < 1e-9, "the helix is where it was");
+    }
+}
+
+#[test]
+fn a_site_that_is_not_a_free_tail_or_that_a_lock_holds_is_left_where_it_is() {
+    let TailedDuplex { conf, pairs, linked, .. } = tailed_duplex();
+    let pos: Vec<Vec3> = conf.pos_nm().rows().collect();
+    let runs = vec![pairs.clone()];
+    let p = HelixParams::default();
+    let mut paired = vec![false; 17];
+    for &(i, j) in &pairs {
+        paired[i] = true;
+        paired[j] = true;
+    }
+    assert!(place_tail(&pos, &runs, (6, 9), &linked, &paired, p).is_some());
+    // The strand pairs again before its end: a loop or a bulge, not a tail.
+    let mut again = paired.clone();
+    again[10] = true;
+    assert!(place_tail(&pos, &runs, (6, 9), &linked, &again, p).is_none());
+    // Not joined to the helix: the step from its end is cut.
+    let mut cut = linked.clone();
+    cut[5] = false;
+    assert!(place_tail(&pos, &runs, (6, 9), &cut, &paired, p).is_none());
+    // A site inside the helix, or one that does not touch it.
+    assert!(place_tail(&pos, &runs, (2, 4), &linked, &paired, p).is_none());
+    assert!(place_tail(&pos, &runs, (8, 10), &linked, &paired, p).is_none());
+    // Held by a lock, the tail keeps the lock's geometry.
+    let mut conf = conf;
+    let mut e = Export {
+        version: "test".into(),
+        cells: vec![cell(vec![5, 6, 7], Vec::new(), true, false)],
+        n_carried: 1,
+        n_nt: 17,
+        n_sequence_verified: 0,
+        n_sequence_failed: 0,
+        seats: Vec::new(),
+        carried_nt: (0..17).collect(),
+    };
+    let seq: Vec<char> = "GGGGGGAAAAACCCCCC".chars().collect();
+    let mut q = pairs.clone();
+    let none = HashSet::new();
+    let rep = apply(&mut conf, &mut q, Some(&mut e), &none, &[(6, 9)], &seq, &linked, &[true; 17]);
+    assert!(rep.tails.is_empty());
+    for g in 6..11 {
+        assert_eq!(conf.pos_nm().row(g), pos[g]);
+    }
 }

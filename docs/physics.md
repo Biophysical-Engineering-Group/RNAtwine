@@ -413,6 +413,10 @@ between windows. The comb reads it below `CURV_THRESHOLD_DEG` and rests it strai
 magnitude, which also charges that bow, and reads the placed stack 3-11% stiffer than the drawn
 one, against 63-78% softer as read.
 
+**Connector tails.** A single-stranded tail that a duplex join will pair is placed on the
+continuation of its helix (docs/pdb_import.md, "Imported helices"), since the join's helix is
+stacked on that helix and is built from the tail's sites.
+
 **Crossover steps at a lock's helices.** A crossover step (`EdgeClass::Crossov`) normally rests
 at `CROSSOVER_REST_NM`. Inside a lock it is caged at its imported length instead. When the
 step's nucleotides are lock nucleotides that lie in a helix, or belong to a run the annotator

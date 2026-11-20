@@ -6,6 +6,37 @@ CI and publishes the wheels (`.github/workflows/`).
 
 ## Unreleased
 
+- **Imported connector tails are placed on their helix.** When a design with imported
+  coordinates is read, a connector site that is a single-stranded tail (it leaves the end of a
+  helix and its strand pairs nowhere after it) is placed on the ideal continuation of that
+  helix, fitted on the helix's last three pairs. A duplex join between copies pairs the tail
+  into a helix stacked on that one, and a tail read off the continuation built a bend into the
+  join. Lock nucleotides, sites inside loops and drawn designs are left as read; no design
+  folder needs a new import. Of the 72 imported designs in the library, 19 have such a tail:
+  the 18 tRNA units from 1SER (moved up to 0.22 nm, or 0.32 nm in the 125-nt units) and
+  `ExBa_7JQQ_K_P6` (0.14 nm).
+  - Measured on this build, the TO1-2 antiprism of eight tRNA units (`to12_hier`), tails as
+    imported against tails placed, both with the 28-nucleotide locks the library had: 446.54
+    to 300.22 pN·nm, the bend where a variable arm stacks on its tail duplex (eight stacks, four
+    joins) from a median of 26.4° (largest 68.4°) to 1.7° (2.5°). Both end `converged_newton`
+    with no hard clash and 12 of 12 kissing loops formed. 5HT-A, 5HT-B, 6HB-C young and a
+    three-unit pRNA chain, which have no such tail, relax to the same coordinates as before.
+  - *Library: the tRNA units carry the locks of a new import.* Under those 28-nucleotide locks
+    (narrowed by hand) the units of the antiprism still distort by 0.59 nm rms from their built
+    shape and their arms turn 34° against the core. The 18 units' `.locks.toml`,
+    `.locked_atoms.pdb` and `.import.toml` are now the ones `rnatwine import` writes on this build
+    (`--cage cores`): one lock of 31 nucleotides each. Their `.dat` files are unchanged (the
+    import reproduces them to within one unit of the last printed digit). With them `to12_hier`
+    ends at 351.31 (`converged_newton`), `to12_hs` at 413.71 and `to34_ctl` and `to34_letters` at
+    351.17 (`converged`), each with no hard clash, 12 of 12 loops, the arm-on-tail bends at
+    4.2-4.7° and every unit 0.31-0.33 nm rms from its built shape.
+  - *Library: a new start for `to12_hsq`.* From `starts/antiprism/to12_hsq.dat` as it was, the
+    setup ends in a distorted minimum with the new locks (1235.40, units up to 1.86 nm rms from
+    their built shape). The file is now the `to12_hier` result in this setup's copy order, from
+    which it ends at 351.39 (`converged`, no hard clash, 12 of 12); `figures.csv` notes it.
+  *Code:* `idealize::{place_tail, TAIL_FIT_BP}`, `IdealizeReport::{tails, tail_moved_max_nm}`,
+  `idealize::apply` takes the design's connector sites. docs/pdb_import.md ("Imported
+  helices").
 - **Stacks of two helices: measured twist freedom, and imported cores caged whole.** Three
   changes to how one helix is held on the next.
   - *Twist at a stack.* A step across a stack of two helices (a coaxial seam: a crossover exit,

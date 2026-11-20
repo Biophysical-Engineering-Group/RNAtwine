@@ -1058,9 +1058,12 @@ impl CaseInputs {
                 kl_nt.extend(k.fwd_range.0..=k.fwd_range.1);
                 kl_nt.extend(k.rev_range.0..=k.rev_range.1);
             }
+            // The half-declared loops are the connector sites.
+            let mut sites: Vec<(usize, usize)> = Vec::new();
             for (_, e) in &pkf.incomplete {
                 for &(a, b) in e.ind_fwd.iter().chain(&e.ind_rev) {
                     kl_nt.extend(a..=b);
+                    sites.push((a, b));
                 }
             }
             let rep = crate::model::idealize::apply(
@@ -1068,6 +1071,7 @@ impl CaseInputs {
                 &mut pairs,
                 export.as_mut(),
                 &kl_nt,
+                &sites,
                 &seq,
                 &linked,
                 &imported,

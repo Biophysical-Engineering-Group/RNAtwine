@@ -1,5 +1,5 @@
 # RNAtwine import locks: regions held at their imported geometry. Delete a [[lock]] to free it.
 [[lock]]
-contacts = [[7, 18], [7, 69], [7, 75], [7, 76], [13, 17], [14, 16], [14, 71], [15, 72], [16, 71], [16, 72], [17, 20], [17, 71], [18, 69], [18, 74], [62, 67], [62, 68], [62, 69], [62, 76], [63, 67], [63, 68], [63, 76], [67, 77], [67, 78], [68, 74], [68, 77], [69, 74], [69, 76]]
-reason = "11 unpaired nucleotides in unexplained base contacts; NARROWED 2026-10-14 (free variable-arm hinge): sites [6, 110] and their contacts [[6, 75], [75, 110]] removed by hand"
-sites = [7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20, 61, 62, 63, 64, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78]
+contacts = [[6, 75], [6, 110], [7, 18], [7, 69], [7, 75], [7, 76], [12, 13], [12, 20], [13, 14], [13, 17], [14, 16], [14, 71], [15, 16], [15, 72], [16, 71], [16, 72], [17, 20], [17, 71], [18, 19], [18, 69], [18, 74], [62, 67], [62, 68], [62, 69], [62, 76], [63, 67], [63, 68], [63, 76], [66, 67], [66, 78], [67, 77], [67, 78], [68, 69], [68, 74], [68, 76], [68, 77], [69, 74], [69, 76], [75, 110], [77, 78]]
+reason = "rigid interaction cluster: 7 anchored of 7 unpaired nucleotides, 15 H-bonds, 7 stacks; rigid interaction cluster: 1 anchored of 1 unpaired nucleotides, 1 H-bonds, 1 stacks; rigid interaction cluster: 10 anchored of 11 unpaired nucleotides, 17 H-bonds, 7 stacks; 7 unpaired nucleotides in unexplained base contacts; 11 unpaired nucleotides in unexplained base contacts"
+sites = [6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20, 61, 62, 63, 64, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 80, 110]

@@ -15,9 +15,9 @@ sequence = "UUCGAAU"
 
 [[lock]]
 from = "A:7 U .. A:111 A"
-reason = "11 unpaired nucleotides in unexplained base contacts"
-sequence = "UCCGUUCGAAUCAUGGCGAGCGGCUGAAGA"
-sites = [6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20, 61, 62, 63, 64, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 110]
+reason = "rigid interaction cluster: 7 anchored of 7 unpaired nucleotides, 15 H-bonds, 7 stacks; rigid interaction cluster: 1 anchored of 1 unpaired nucleotides, 1 H-bonds, 1 stacks; rigid interaction cluster: 10 anchored of 11 unpaired nucleotides, 17 H-bonds, 7 stacks; 7 unpaired nucleotides in unexplained base contacts; 11 unpaired nucleotides in unexplained base contacts"
+sequence = "UCCGUUCGAAUCAUGGCGAGCGGCUGAAGCA"
+sites = [6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20, 61, 62, 63, 64, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 80, 110]
 
 [[loop]]
 class = "180KL"
@@ -47,6 +47,7 @@ path = "/Users/cgeary/ClaudeScience/RNAmodeling/RNAtwine_manuscript/data/career_
 rnatwine = "0.3.0"
 
 [summary]
+cage = "cores"
 connector_sites = 1
 link_median_A = 1.606
 links_stretched = 3
