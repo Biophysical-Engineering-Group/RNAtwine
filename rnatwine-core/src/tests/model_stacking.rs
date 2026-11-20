@@ -779,3 +779,56 @@ fn an_exact_tie_goes_by_copy_relative_keys_not_by_list_order() {
         "copy 1 as the a end of its join to copy 2 wins: {a:?}"
     );
 }
+
+#[test]
+fn a_seam_is_classed_by_what_the_strand_that_is_not_continuous_does_between_its_pairs() {
+    use crate::model::strands::{StrandSource, Strands};
+    let (pos, pairs, segs) = split_duplex();
+    let seam = coaxial_seams(
+        &pos,
+        &segs,
+        crate::units::COAXIAL_STEP_MID_NM,
+        crate::units::COAXIAL_STEP_RUNG_DEG,
+    )[0];
+    let n = pos.len();
+    let mut paired = vec![false; n];
+    for &(i, j) in &pairs {
+        paired[i] = true;
+        paired[j] = true;
+    }
+    // As drawn the other strand leaves through paired nucleotides: a junction.
+    let one = Strands::single(n);
+    assert_eq!(seam_class(&seam, &one, &paired), SeamClass::Junction);
+    // The other strand cut at the seam: a nick.
+    let cut = Strands::from_lengths(&[24, n - 24], StrandSource::Single).expect("two strands");
+    assert_eq!(seam_class(&seam, &cut, &paired), SeamClass::Junction);
+    // The other strand running on through unpaired nucleotides: a bulge, by its length and
+    // whichever of its two ends is listed first.
+    let free = vec![false; n];
+    for (far, want) in [
+        (25, SeamClass::Bulge1),
+        (26, SeamClass::BulgeLong),
+        (24 + SEAM_BULGE_MAX_NT, SeamClass::BulgeLong),
+        (25 + SEAM_BULGE_MAX_NT, SeamClass::Junction),
+    ] {
+        let a = CoaxialSeam { p1: (10, 23), p2: (11, far), ..seam };
+        assert_eq!(seam_class(&a, &one, &free), want, "partner {far}");
+        let b = CoaxialSeam { p1: (10, far), p2: (11, 23), ..seam };
+        assert_eq!(seam_class(&b, &one, &free), want, "partner {far}, the other way");
+    }
+    // A paired nucleotide in the run is another helix, not a bulge.
+    let mut hairpin = vec![false; n];
+    hairpin[25] = true;
+    let c = CoaxialSeam { p1: (10, 23), p2: (11, 27), ..seam };
+    assert_eq!(seam_class(&c, &one, &hairpin), SeamClass::Junction);
+}
+
+#[test]
+fn a_stack_of_two_helices_is_softer_in_twist_than_a_duplex_step_by_its_measured_spread() {
+    let k = SeamClass::ALL.map(SeamClass::twist_stiffness);
+    for (got, want) in k.iter().zip([199.1, 140.5, 65.0]) {
+        assert!((got - want).abs() < 0.1, "{got} against {want} pN nm/rad^2");
+    }
+    assert!(k[0] > k[1] && k[1] > k[2], "the wider the spread, the softer");
+    assert!(k[0] < 0.2 * 1145.0, "under a fifth of a duplex step's");
+}

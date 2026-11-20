@@ -925,7 +925,7 @@ twist step.
 
 - **Seam test.** A pair at one end of segment `lo` and one at an end of segment `hi`, joined
   by a covalent step on one strand, with built midpoints within `COAXIAL_STEP_MID_NM` (0.6 nm)
-  and rungs within `COAXIAL_STEP_RUNG_DEG` (45 degrees), the numbers
+  and rungs within `COAXIAL_STEP_RUNG_DEG` (60 degrees), the numbers
   `classify_edges_topological` uses to tell a coaxial step from a crossover. Interior pairs
   never seam; each segment end has at most one seam (nearest wins); a one-pair segment may seam
   on both sides.
@@ -953,6 +953,12 @@ twist step.
 - An existing diagonal is not doubled (counted); a seam inside one KL-coaxial stem run is left
   to that term (counted); the coaxial-junction strut stays. The CLI reports it on one
   `coaxial seams` line.
+- **Stack twist (`stacking::SeamClass`, `SEAM_TWIST_SD_DEG`).** The twist step of a seam, a
+  design's own or a duplex join's, is complemented to `kT / sd^2` of the twist measured across
+  stacks of two helices, by class: the other strand leaves or ends (8.4 degrees, 199
+  pN nm/rad^2), runs on through one unpaired nucleotide (10.0, 141) or through 2 to
+  `SEAM_BULGE_MAX_NT` = 10 (14.7, 65), against 1145 inside a duplex. Diagonals, bending triples
+  and axis bend are unchanged. docs/physics.md, "Twist across a stack of two helices".
 - **Nick bend (`pipeline::NICK_BEND_SCALE`, H1, batch 5b).** At a true nick the bending triples
   a seam adds are at `EI_STRAND` times `NICK_BEND_SCALE`. A seam is a true nick when the backbone of the
   strand it breaks is cut there: a strand terminus on at least one side (a 3' end stacked on a 5'

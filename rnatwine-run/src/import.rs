@@ -17,13 +17,16 @@
 //! - **Pairs and loops.** A dot-bracket given wins; else a `_forces.txt` beside the
 //!   configuration; else [`rnatwine_core::io::infer`].
 //! - **Locks.** A region no stem, loop or known motif explains is locked at its geometry
-//!   ([`rnatwine_core::io::locks`]): bases in contact that the pairs do not account for, where
-//!   more nucleotides are unpaired than in any contact cluster of the deposits the model is
-//!   built on ([`LOCK_MIN_UNPAIRED`]), and every small-molecule ligand's pocket. Each lock
-//!   takes every unpaired run it touches, whole, and the paired nucleotides flanking them, so
-//!   it meets the model only at its stems and keeps its orientation to them. Their input atoms are kept beside the design for the atomistic export.
-//!   Under [`CageScheme::Interactions`] the locks follow the interaction network instead:
-//!   one per rigid cluster of an interaction module (`interaction_locks`).
+//!   ([`rnatwine_core::io::locks`]). Under [`CageScheme::Cores`], the default, every unpaired
+//!   nucleotide the structure holds in place is locked with what holds it: each rigid cluster
+//!   of the interaction network (`interaction_locks`), each cluster of bases in contact that
+//!   the pairs do not account for (`find_locks`), and every small-molecule ligand's pocket;
+//!   library loops and connector sites take no part. A contact lock takes every unpaired
+//!   run it touches, whole, and the paired nucleotides flanking them, so it meets the model
+//!   only at its stems and keeps its orientation to them. Their input atoms are kept beside
+//!   the design for the atomistic export. [`CageScheme::Contacts`] and
+//!   [`CageScheme::Interactions`] lock only the larger clusters, by contacts or by
+//!   interactions alone ([`LOCK_MIN_UNPAIRED`], [`LOCK_MIN_MODULE_ANCHORED`]).
 //!
 //! Long-form notes: docs/pdb_import.md
 
@@ -89,19 +92,24 @@ pub struct Lock {
 /// How regions no stem, loop or library motif explains are held.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum CageScheme {
+    /// Every core the structure holds together, whatever its size: the rigid clusters of the
+    /// interaction network and the clusters of unexplained base contacts, outside library
+    /// loops and connector sites.
+    #[default]
+    Cores,
     /// Clusters of unexplained base contacts with at least [`LOCK_MIN_UNPAIRED`] unpaired
     /// nucleotides, each locked whole.
-    #[default]
     Contacts,
     /// Interaction modules split by rigidity (`interaction_locks`; docs/pdb_import.md).
     Interactions,
 }
 
 impl CageScheme {
-    /// `contacts` or `interactions`.
+    /// `cores`, `contacts` or `interactions`.
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
+            Self::Cores => "cores",
             Self::Contacts => "contacts",
             Self::Interactions => "interactions",
         }
@@ -110,9 +118,10 @@ impl CageScheme {
     /// Reads [`Self::name`].
     pub fn parse(s: &str) -> Result<Self> {
         match s {
+            "cores" => Ok(Self::Cores),
             "contacts" => Ok(Self::Contacts),
             "interactions" => Ok(Self::Interactions),
-            _ => bail!("cage scheme {s:?}: expected contacts or interactions"),
+            _ => bail!("cage scheme {s:?}: expected cores, contacts or interactions"),
         }
     }
 }
@@ -746,9 +755,15 @@ fn is_base_atom(name: &str) -> bool {
     )
 }
 
-/// The locks of a structure read from atoms, given all its pairs (stems and loops). Without
-/// `contact_clusters`, only the ligand pockets.
-fn find_locks(st: &Staged, pairs: &[(usize, usize)], contact_clusters: bool) -> Vec<Lock> {
+/// The locks of a structure read from atoms, given all its pairs (stems and loops): the
+/// contact clusters with at least `min_unpaired` unpaired nucleotides, and the ligand
+/// pockets. Without `contact_clusters`, only the pockets.
+fn find_locks(
+    st: &Staged,
+    pairs: &[(usize, usize)],
+    contact_clusters: bool,
+    min_unpaired: usize,
+) -> Vec<Lock> {
     let n = st.atoms.len();
     if n == 0 {
         return Vec::new();
@@ -822,7 +837,7 @@ fn find_locks(st: &Staged, pairs: &[(usize, usize)], contact_clusters: bool) -> 
     };
     for c in &clusters {
         let un = c.iter().filter(|&&x| !paired[x]).count();
-        if un >= LOCK_MIN_UNPAIRED {
+        if un >= min_unpaired {
             cells.push((
                 c.clone(),
                 format!("{un} unpaired nucleotides in unexplained base contacts"),
@@ -891,19 +906,60 @@ fn find_locks(st: &Staged, pairs: &[(usize, usize)], contact_clusters: bool) -> 
         .collect()
 }
 
-/// The locks of a structure read from atoms by its interaction network. Library loops (each
-/// half's unpaired run, flanks included) are their templates' and take no part. Every other
+/// The unpaired runs of the library loops' halves and of the connector `sites`, each whole:
+/// grown over linked unpaired nucleotides to the stem on either side.
+fn loop_runs(
+    st: &Staged,
+    stems: &[(usize, usize)],
+    loops: &[InferredLoop],
+    sites: &[HalfLoop],
+) -> std::collections::BTreeSet<usize> {
+    let n = st.atoms.len();
+    if n == 0 {
+        // A configuration carries no atoms and takes no lock.
+        return std::collections::BTreeSet::new();
+    }
+    let linked = st.linked();
+    let mut stem = vec![false; n];
+    for &(i, j) in stems {
+        stem[i] = true;
+        stem[j] = true;
+    }
+    let mut runs = std::collections::BTreeSet::new();
+    for (a, b) in loops.iter().flat_map(|l| [l.fwd, l.rev]).chain(sites.iter().map(|h| h.range)) {
+        let (mut lo, mut hi) = (a, b);
+        while lo > 0 && linked[lo - 1] && !stem[lo - 1] {
+            lo -= 1;
+        }
+        while hi + 1 < n && linked[hi] && !stem[hi + 1] {
+            hi += 1;
+        }
+        runs.extend(lo..=hi);
+    }
+    runs
+}
+
+/// The locks of a structure read from atoms by its interaction network. Library loops and the
+/// connector `sites` given (each half's unpaired run, flanks included) are their templates'
+/// and the joins', and take no part. Every other
 /// unpaired nucleotide that is anchored (an H-bond to a non-neighbor, phosphate oxygens
 /// aside, or a stack on one) or stacked joins a module with those it contacts or is linked
-/// to, through the stem pairs it touches. A module with [`LOCK_MIN_MODULE_ANCHORED`]
-/// anchored nucleotides is split by rigid component ([`rigid_components`], bars as
-/// [`HBOND_BARS`] says); a piece with [`LOCK_MIN_PIECE_ANCHORED`] is locked with the stem
+/// to, through the stem pairs it touches. A module with `min_module` anchored nucleotides
+/// is split by rigid component ([`rigid_components`], bars as [`HBOND_BARS`] says); a piece
+/// with `min_piece` is locked with the stem
 /// nucleotides of its component that it touches, their partners, and any unpaired
 /// nucleotide between two of its sites. A piece's free neighbors and other pieces stay to
 /// the model.
 ///
 /// [`rigid_components`]: rnatwine_core::analysis::rigidity::rigid_components
-fn interaction_locks(st: &Staged, stems: &[(usize, usize)], loops: &[InferredLoop]) -> Vec<Lock> {
+fn interaction_locks(
+    st: &Staged,
+    stems: &[(usize, usize)],
+    loops: &[InferredLoop],
+    sites: &[HalfLoop],
+    min_module: usize,
+    min_piece: usize,
+) -> Vec<Lock> {
     use rnatwine_core::analysis::rigidity;
     use std::collections::{BTreeMap, BTreeSet};
     let n = st.atoms.len();
@@ -919,19 +975,7 @@ fn interaction_locks(st: &Staged, stems: &[(usize, usize)], loops: &[InferredLoo
         partner.insert(j, i);
     }
     let stem = |x: usize| partner.contains_key(&x);
-    let mut library: BTreeSet<usize> = BTreeSet::new();
-    for l in loops {
-        for (a, b) in [l.fwd, l.rev] {
-            let (mut lo, mut hi) = (a, b);
-            while lo > 0 && linked[lo - 1] && !stem(lo - 1) {
-                lo -= 1;
-            }
-            while hi + 1 < n && linked[hi] && !stem(hi + 1) {
-                hi += 1;
-            }
-            library.extend(lo..=hi);
-        }
-    }
+    let library = loop_runs(st, stems, loops, sites);
     let free: BTreeSet<usize> = (0..n).filter(|&x| !stem(x) && !library.contains(&x)).collect();
     let found = contacts::contacts(&st.atoms, &st.seq);
     let used: Vec<&contacts::Contact> =
@@ -1002,7 +1046,7 @@ fn interaction_locks(st: &Staged, stems: &[(usize, usize)], loops: &[InferredLoo
     let mut locks = Vec::new();
     for module in modules.values() {
         let n_anchored = module.iter().filter(|x| anchored.contains(x)).count();
-        if n_anchored < LOCK_MIN_MODULE_ANCHORED {
+        if n_anchored < min_module {
             continue;
         }
         let mut by_comp: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
@@ -1011,7 +1055,7 @@ fn interaction_locks(st: &Staged, stems: &[(usize, usize)], loops: &[InferredLoo
         }
         for (c, mem) in by_comp {
             let k = mem.iter().filter(|x| anchored.contains(x)).count();
-            if k < LOCK_MIN_PIECE_ANCHORED {
+            if k < min_piece {
                 continue;
             }
             let mut sites = mem.clone();
@@ -1482,10 +1526,28 @@ pub fn import(input: &Input, opts: &ImportOptions) -> Result<ImportReport> {
     let all_pairs: Vec<(usize, usize)> =
         stems.iter().copied().chain(loops.iter().flat_map(InferredLoop::pairs)).collect();
     let found = match opts.cage {
-        CageScheme::Contacts => find_locks(&st, &all_pairs, true),
-        CageScheme::Interactions => {
-            merge_locks(interaction_locks(&st, &stems, &loops), find_locks(&st, &all_pairs, false))
+        CageScheme::Cores => {
+            // A contact cluster reaching into a library loop or a connector site is left to
+            // the loop's template and the join; a ligand's pocket is locked wherever it is.
+            let taken = loop_runs(&st, &stems, &loops, &halves);
+            let mut by_contact = find_locks(&st, &all_pairs, true, 1);
+            by_contact.retain(|l| {
+                l.reason.contains("pocket of ligand") || !l.sites.iter().any(|x| taken.contains(x))
+            });
+            merge_locks(interaction_locks(&st, &stems, &loops, &halves, 1, 1), by_contact)
         }
+        CageScheme::Contacts => find_locks(&st, &all_pairs, true, LOCK_MIN_UNPAIRED),
+        CageScheme::Interactions => merge_locks(
+            interaction_locks(
+                &st,
+                &stems,
+                &loops,
+                &[],
+                LOCK_MIN_MODULE_ANCHORED,
+                LOCK_MIN_PIECE_ANCHORED,
+            ),
+            find_locks(&st, &all_pairs, false, LOCK_MIN_UNPAIRED),
+        ),
     };
     // Crossing pairings no loop takes (too short for one, or released as fitting no class):
     // held at their imported geometry where the structure has atoms, as a released loop is.

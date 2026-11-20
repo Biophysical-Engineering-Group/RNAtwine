@@ -238,12 +238,12 @@ fn choices_become_options_that_decline_exactly_what_was_unticked() {
 
 #[test]
 fn cage_schemes_read_and_print_back() {
-    for c in [CageScheme::Contacts, CageScheme::Interactions] {
+    for c in [CageScheme::Cores, CageScheme::Contacts, CageScheme::Interactions] {
         assert_eq!(CageScheme::parse(c.name()).expect("reads"), c);
     }
-    assert_eq!(CageScheme::default(), CageScheme::Contacts);
+    assert_eq!(CageScheme::default(), CageScheme::Cores);
     let e = CageScheme::parse("rigid").expect_err("unknown scheme");
-    assert!(e.to_string().contains("contacts or interactions"), "{e}");
+    assert!(e.to_string().contains("cores, contacts or interactions"), "{e}");
 }
 
 #[test]
@@ -255,11 +255,12 @@ fn the_fixture_loop_is_one_rigid_interaction_cluster_and_the_stems_stay_free() {
     let dir = scratch("cage");
     let pdb = dir.join("tile.pdb");
     std::fs::write(&pdb, pdb_text(&seq, &f, &[('A', 17), ('B', 3)])).expect("write");
-    let d = import(&Input::Structure(pdb.clone()), &ImportOptions::default()).expect("imports");
+    let contacts = ImportOptions { cage: CageScheme::Contacts, ..Default::default() };
+    let d = import(&Input::Structure(pdb.clone()), &contacts).expect("imports");
     assert!(d.locks.is_empty(), "contact scheme: {:?}", d.locks);
     let t0: toml::Table =
         std::fs::read_to_string(&d.manifest).expect("manifest").parse().expect("TOML");
-    assert!(t0["summary"].get("cage").is_none(), "the default manifest is as before");
+    assert!(t0["summary"].get("cage").is_none(), "a contact-scheme manifest is as before");
     let opts = ImportOptions { cage: CageScheme::Interactions, ..Default::default() };
     let r = import(&Input::Structure(pdb), &opts).expect("imports");
     assert_eq!(r.locks.len(), 1, "{:?}", r.locks);
@@ -268,6 +269,29 @@ fn the_fixture_loop_is_one_rigid_interaction_cluster_and_the_stems_stay_free() {
     let t: toml::Table =
         std::fs::read_to_string(&r.manifest).expect("manifest").parse().expect("TOML");
     assert_eq!(t["summary"]["cage"].as_str(), Some("interactions"));
+}
+
+#[test]
+fn every_core_is_locked_by_default_and_a_connector_site_is_left_to_its_join() {
+    // The fixture's 7-nt loop is too small for the contact scheme and the interaction scheme
+    // takes it at their thresholds only; by default any cluster the structure holds is locked.
+    let (seq, f) = hairpin();
+    let dir = scratch("cores");
+    let pdb = dir.join("tile.pdb");
+    std::fs::write(&pdb, pdb_text(&seq, &f, &[('A', 17), ('B', 3)])).expect("write");
+    let r = import(&Input::Structure(pdb.clone()), &ImportOptions::default()).expect("imports");
+    assert_eq!(r.cage, CageScheme::Cores);
+    assert_eq!(r.locks.len(), 1, "{:?}", r.locks);
+    assert!((5..=11).all(|x| r.locks[0].sites.contains(&x)), "the loop, whole: {:?}", r.locks);
+    assert!(r.locks[0].sites.iter().all(|&x| x < 17), "the far strand is not held");
+    let t: toml::Table =
+        std::fs::read_to_string(&r.manifest).expect("manifest").parse().expect("TOML");
+    assert_eq!(t["summary"]["cage"].as_str(), Some("cores"));
+    // Named as a connector site, the loop is the join's: no lock reaches into it.
+    let site = ImportOptions { sites: vec![("up".into(), "5-11".into())], ..Default::default() };
+    let s = import(&Input::Structure(pdb), &site).expect("imports");
+    assert_eq!(s.halves, [HalfLoop { key: "up".into(), range: (5, 11) }]);
+    assert!(s.locks.is_empty(), "{:?}", s.locks);
 }
 
 #[test]

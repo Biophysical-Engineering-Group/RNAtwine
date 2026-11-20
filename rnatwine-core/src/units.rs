@@ -37,8 +37,11 @@ pub const CROSSOVER_REST_SD_NM: f64 = 0.066;
 /// are within [`COAXIAL_STEP_RUNG_DEG`]. A crossover fails it (midpoints ~1.9 nm apart).
 pub const COAXIAL_STEP_MID_NM: f64 = 0.6;
 
-/// Rung-vector angle bound of the coaxial step test, degrees.
-pub const COAXIAL_STEP_RUNG_DEG: f64 = 45.0;
+/// Rung-vector angle bound of the coaxial step test, degrees. The twist across a
+/// helix-on-helix stack runs to 59 degrees at the 95th percentile of the stacks measured for
+/// [`crate::model::stacking::SEAM_TWIST_SD_DEG`] (largest 62), so a bound at one and a half
+/// A-form steps read a third of the real stacks as crossovers.
+pub const COAXIAL_STEP_RUNG_DEG: f64 = 60.0;
 
 /// Median covalent (backbone-class) step length on the center-of-mass footing, nm: pooled
 /// over the phosphodiester steps of PDB 7PTQ chain C and 7PTL chain B, crossovers

@@ -461,6 +461,71 @@ impl CoaxialSeam {
     }
 }
 
+/// What the strand that is not continuous through a seam does between the seam's two pairs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SeamClass {
+    /// It leaves for another helix or ends there: a junction, a crossover exit, a nick.
+    Junction,
+    /// It runs on through one unpaired nucleotide.
+    Bulge1,
+    /// It runs on through 2 to [`SEAM_BULGE_MAX_NT`] unpaired nucleotides.
+    BulgeLong,
+}
+
+/// Longest unpaired run between a seam's two pairs that is read as a bulge, nucleotides.
+pub const SEAM_BULGE_MAX_NT: usize = 10;
+
+/// Spread (1 sd) of the twist across a helix-on-helix stack, degrees, in [`SeamClass`] order:
+/// 16 junction, 50 one-nucleotide-bulge and 13 longer-bulge interfaces of five ribosomal RNA
+/// chains (the 23S of PDB 1S72, 4YBB and 1VY4, the 16S of 4YBB and 1VY4), each a strand
+/// passing straight from one helix into the next, read between two-pair ideal-duplex frames on
+/// the idealized sites and kept when stacked (axis bend at most 30 degrees, axis offset at most
+/// 0.45 nm, two-step rise 0.35-0.85 nm). The spread is between interfaces, so it bounds the
+/// freedom of one from above.
+pub const SEAM_TWIST_SD_DEG: [f64; 3] = [8.4, 10.0, 14.7];
+
+impl SeamClass {
+    /// Every class, in the order of [`SEAM_TWIST_SD_DEG`].
+    pub const ALL: [Self; 3] = [Self::Junction, Self::Bulge1, Self::BulgeLong];
+
+    /// Total twist stiffness of a seam step of this class, pN*nm/rad^2: `kT / sd^2` at
+    /// [`SEAM_TWIST_SD_DEG`] (199, 141 and 65, against 1145 for a duplex step).
+    #[must_use]
+    pub fn twist_stiffness(self) -> f64 {
+        let sd = SEAM_TWIST_SD_DEG[self as usize].to_radians();
+        crate::solve::curvature::KT_PN_NM / (sd * sd)
+    }
+}
+
+/// The class of seam `s`: the strand that is not continuous through it is walked from each
+/// of its two seam nucleotides toward the other, over unpaired nucleotides only (`paired`
+/// by nucleotide), for at most [`SEAM_BULGE_MAX_NT`] of them.
+#[must_use]
+pub fn seam_class(
+    s: &CoaxialSeam,
+    strands: &crate::model::strands::Strands,
+    paired: &[bool],
+) -> SeamClass {
+    let (b1, b2) = if s.continuous_0 { (s.p1.1, s.p2.1) } else { (s.p1.0, s.p2.0) };
+    for (from, to) in [(b1, b2), (b2, b1)] {
+        let mut x = from;
+        for gap in 0..=SEAM_BULGE_MAX_NT {
+            match strands.next(x) {
+                Some(y) if y == to => {
+                    return match gap {
+                        0 => SeamClass::Junction,
+                        1 => SeamClass::Bulge1,
+                        _ => SeamClass::BulgeLong,
+                    };
+                }
+                Some(y) if !paired.get(y).copied().unwrap_or(false) => x = y,
+                _ => break,
+            }
+        }
+    }
+    SeamClass::Junction
+}
+
 /// Seams between segments: two base pairs at segment ends joined by a covalent step
 /// `nt -> nt + 1` on one strand, built midpoints within `mid_nm` and oriented rung
 /// vectors within `angle_deg` — the test [`crate::io::elastic_build`]'s topological

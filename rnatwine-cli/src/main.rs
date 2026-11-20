@@ -104,10 +104,11 @@ enum Command {
         /// repeatable. The region then takes the model's own restraints.
         #[arg(long = "unlock", value_name = "RANGE")]
         unlock: Vec<String>,
-        /// How regions no stem or library loop explains are locked: `contacts` (clusters of
-        /// unexplained base contacts, each locked whole) or `interactions` (interaction
-        /// modules split by rigidity).
-        #[arg(long, default_value = "contacts")]
+        /// How regions no stem or library loop explains are locked: `cores` (every cluster the
+        /// structure holds together, by interactions and by base contacts, whatever its size),
+        /// `contacts` (only the large clusters of unexplained base contacts, each locked whole)
+        /// or `interactions` (only the large interaction modules, split by rigidity).
+        #[arg(long, default_value = "cores")]
         cage: String,
     },
     /// Write a pyFuRNAce blueprint (`.json`) for an imported design, its kissing loops as

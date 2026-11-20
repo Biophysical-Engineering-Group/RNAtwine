@@ -1059,6 +1059,11 @@ pub struct ComplementStats {
     pub copies_alike: Option<(usize, f64)>,
     /// Wall time of the Hessian, factorization and solves, s.
     pub seconds: f64,
+    /// Steps across a stack of two helices, complemented to their class's stiffness
+    /// ([`crate::model::stacking::SeamClass::twist_stiffness`]) instead of `K*`, by class; and
+    /// how many of them the network alone already holds stiffer than that.
+    pub stack_steps: [usize; 3],
+    pub stack_stiffer: usize,
 }
 
 impl ComplementStats {
@@ -1090,6 +1095,29 @@ impl ComplementStats {
                  spread {:.2}%)",
                 100.0 * s
             ))
+        ) + &self.stack_line()
+    }
+
+    /// The steps across a stack of two helices, for [`Self::line`]; empty without one.
+    fn stack_line(&self) -> String {
+        use crate::model::stacking::SeamClass;
+        if self.stack_steps.iter().sum::<usize>() == 0 {
+            return String::new();
+        }
+        let k = SeamClass::ALL.map(SeamClass::twist_stiffness);
+        format!(
+            "; {} step(s) across a stack of two helices are complemented to the stiffness \
+             measured there instead: {} at a junction or nick ({:.0}), {} over a one-nucleotide \
+             bulge ({:.0}), {} over a longer bulge ({:.0} pN·nm/rad²), {} held stiffer than \
+             that by the truss alone",
+            self.stack_steps.iter().sum::<usize>(),
+            self.stack_steps[0],
+            k[0],
+            self.stack_steps[1],
+            k[1],
+            self.stack_steps[2],
+            k[2],
+            self.stack_stiffer
         )
     }
 }
@@ -1166,6 +1194,8 @@ impl TwistTerm {
             outside: Vec::new(),
             copies_alike: None,
             seconds: 0.0,
+            stack_steps: [0; 3],
+            stack_stiffer: 0,
         }
     }
 }

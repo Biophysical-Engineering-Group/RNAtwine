@@ -18,9 +18,9 @@
 //!    no run, so a library loop keeps its own cage and template.
 //! 2. **Ownership.** Added runs join the design's pairs, so the build gives them a stem's
 //!    terms (rungs, stack, twist, axis bend where the run is long enough for a window). A motif
-//!    lock's nucleotides that lie in a run leave the lock; a lock left with fewer than
-//!    [`crate::io::pyfurnace_json::CARRIED_LOCK_MIN_SITES`] sites is dropped. Every other lock
-//!    nucleotide keeps its coordinates and its cage.
+//!    lock keeps every nucleotide: the ones that lie in a run are caged where the idealization
+//!    places them ([`place_lock_sites`]), so the lock still braces the helix ends against the
+//!    nucleotides they contact. Every other lock nucleotide keeps its coordinates.
 //! 3. **Idealization.** A run whose sites do not already fit the ideal duplex within
 //!    [`DRAWN_FIT_RMS_NM`] is placed on it: a run of at most [`WINDOW_BP`] pairs (one helical
 //!    turn) as one rigid ideal duplex; a longer run through every [`WINDOW_BP`]-pair window, each
@@ -36,11 +36,11 @@
 //!
 //! Long-form notes: docs/pdb_import.md ("Imported helices").
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashSet};
 
 use crate::geom::{dot, norm, sub, Vec3};
 use crate::io::elastic_build::Configuration;
-use crate::io::pyfurnace_json::{Export, CARRIED_LOCK_MIN_SITES};
+use crate::io::pyfurnace_json::Export;
 use crate::linalg::{add, mat_vec, matmul, rigid_fit, scale, Mat3};
 use crate::model::helixfit::{ideal_duplex, HelixParams};
 use crate::units::OXU_TO_NM;
@@ -86,11 +86,10 @@ pub struct IdealizeReport {
     pub worst_fit_rms_nm: f64,
     /// Runs the annotator added.
     pub added: Vec<AddedRun>,
-    /// Motif-lock nucleotides that moved to helix ownership, ascending.
-    pub lock_released: Vec<usize>,
-    /// Locks dropped for having fewer than three sites left.
-    pub locks_dropped: usize,
-    /// Nucleotides of added runs and nucleotides released from a lock, ascending: their
+    /// Motif-lock nucleotides that lie in a run, ascending: kept in their lock, caged at their
+    /// idealized positions.
+    pub lock_on_helix: Vec<usize>,
+    /// Nucleotides of added runs and lock nucleotides that lie in a run, ascending: their
     /// crossover steps keep their built length ([`crate::model::build::CaseInputs::junction_kept`]).
     pub junction_kept: Vec<usize>,
 }
@@ -114,7 +113,7 @@ impl IdealizeReport {
         Some(format!(
             "imported helices: {} cWW run(s) on {} imported nt; {} added by the annotator ({} crossing{}); \
              {} idealized ({} nt moved, rms {:.3} nm, max {:.3} nm; worst run fit {:.3} nm), {} within {} nm kept; \
-             {} motif-lock nt moved to helix ownership, {} lock(s) dropped",
+             {} motif-lock nt caged at their idealized positions",
             self.runs,
             self.imported_nt,
             self.added.len(),
@@ -127,8 +126,7 @@ impl IdealizeReport {
             self.worst_fit_rms_nm,
             self.runs_kept,
             DRAWN_FIT_RMS_NM,
-            self.lock_released.len(),
-            self.locks_dropped,
+            self.lock_on_helix.len(),
         ))
     }
 }
@@ -383,51 +381,28 @@ pub fn imported_nucleotides(n: usize, has_manifest: bool, export: Option<&Export
     v
 }
 
-/// Remove `nts` from every lock of `export` (a measured cell, or a drawn cell the exporter
-/// could not infer a pairing for: the cells a motif lock cages); drop a lock left with fewer
-/// than [`CARRIED_LOCK_MIN_SITES`] sites. A drawn stem cell is no lock and is left as read.
-/// Returns `(nucleotides removed, locks dropped)`.
-pub fn release_from_locks(export: &mut Export, nts: &BTreeSet<usize>) -> (Vec<usize>, usize) {
-    let mut removed: BTreeSet<usize> = BTreeSet::new();
-    let n_drawn = export.cells.len() - export.n_carried;
-    let mut keep: Vec<bool> = Vec::with_capacity(export.cells.len());
-    for cell in &mut export.cells {
-        if !(cell.measured || !cell.autopairing) || !cell.sites.iter().any(|g| nts.contains(g)) {
-            keep.push(true);
-            continue;
-        }
-        let stay: Vec<bool> = cell.sites.iter().map(|g| !nts.contains(g)).collect();
-        removed.extend(cell.sites.iter().copied().filter(|g| nts.contains(g)));
-        let mut local: BTreeMap<usize, usize> = BTreeMap::new();
-        for (k, &s) in stay.iter().enumerate() {
-            if s {
-                local.insert(k, local.len());
+/// Put every lock nucleotide of `export` that is in `nts` at its position in `pos`, nm (a
+/// measured cell, or a drawn cell the exporter could not infer a pairing for: the cells a
+/// motif lock cages). The lock keeps all its sites and pairs, so its cage is measured on the
+/// helices as placed. A drawn stem cell is no lock and is left as read. Returns the
+/// nucleotides placed, ascending.
+pub fn place_lock_sites(export: &mut Export, nts: &BTreeSet<usize>, pos: &[Vec3]) -> Vec<usize> {
+    let mut placed: BTreeSet<usize> = BTreeSet::new();
+    for cell in export.cells.iter_mut().filter(|c| c.measured || !c.autopairing) {
+        for (x, &g) in cell.coords_nm.iter_mut().zip(&cell.sites) {
+            if nts.contains(&g) {
+                *x = pos[g];
+                placed.insert(g);
             }
         }
-        cell.sites = cell.sites.iter().zip(&stay).filter(|(_, &s)| s).map(|(x, _)| *x).collect();
-        cell.coords_nm =
-            cell.coords_nm.iter().zip(&stay).filter(|(_, &s)| s).map(|(x, _)| *x).collect();
-        cell.sequence =
-            cell.sequence.chars().zip(&stay).filter(|(_, &s)| s).map(|(c, _)| c).collect();
-        cell.pairs = cell
-            .pairs
-            .iter()
-            .filter_map(|&(a, b)| Some((*local.get(&a)?, *local.get(&b)?)))
-            .collect();
-        keep.push(cell.sites.len() >= CARRIED_LOCK_MIN_SITES);
     }
-    let dropped_carried = keep[n_drawn..].iter().filter(|k| !**k).count();
-    let dropped = keep.iter().filter(|k| !**k).count();
-    let mut it = keep.iter();
-    export.cells.retain(|_| *it.next().expect("one flag per cell"));
-    export.n_carried -= dropped_carried;
-    (removed.into_iter().collect(), dropped)
+    placed.into_iter().collect()
 }
 
 /// Make every imported paired region a helix and place it on the ideal duplex, in place: the
 /// configuration's positions and orientations, the design's pairs (added runs appended), and
-/// the export's locks (run nucleotides released). Deterministic. Does nothing to a design with
-/// no imported nucleotides.
+/// the export's locks (run nucleotides caged where they are placed). Deterministic. Does
+/// nothing to a design with no imported nucleotides.
 ///
 /// `seq` is the design's sequence by nucleotide; when its length does not match the
 /// configuration, nothing is annotated (the design's own pairs are still idealized).
@@ -479,14 +454,6 @@ pub fn apply(
     }
     let helix_nt: BTreeSet<usize> =
         runs.iter().flat_map(|r| r.iter().flat_map(|&(i, j)| [i, j])).collect();
-    if let Some(e) = export {
-        let (released, dropped) = release_from_locks(e, &helix_nt);
-        rep.lock_released = released;
-        rep.locks_dropped = dropped;
-    }
-    let mut kept: BTreeSet<usize> = rep.lock_released.iter().copied().collect();
-    kept.extend(rep.added.iter().flat_map(|a| a.pairs.iter().flat_map(|&(i, j)| [i, j])));
-    rep.junction_kept = kept.into_iter().collect();
     let pos: Vec<Vec3> = conf.pos_nm().rows().collect();
     let p = HelixParams::default();
     let (mut ss, mut nm) = (0.0, 0usize);
@@ -507,6 +474,13 @@ pub fn apply(
             conf.a3.set_row(g, a3);
         }
     }
+    if let Some(e) = export {
+        let placed: Vec<Vec3> = conf.pos_nm().rows().collect();
+        rep.lock_on_helix = place_lock_sites(e, &helix_nt, &placed);
+    }
+    let mut kept: BTreeSet<usize> = rep.lock_on_helix.iter().copied().collect();
+    kept.extend(rep.added.iter().flat_map(|a| a.pairs.iter().flat_map(|&(i, j)| [i, j])));
+    rep.junction_kept = kept.into_iter().collect();
     rep.nt_moved = nm;
     rep.moved_rms_nm = if nm > 0 { (ss / nm as f64).sqrt() } else { 0.0 };
     rep

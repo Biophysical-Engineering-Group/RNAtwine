@@ -603,6 +603,60 @@ fn a_two_copy_duplex_join_is_stacked_as_the_same_duplex_drawn_in_one_design() {
     }
 }
 
+#[test]
+fn a_step_across_a_stack_of_two_helices_is_complemented_to_the_stiffness_measured_there() {
+    // A sticky-end join's two nicks are stacks of two helices; every other step is a duplex's.
+    let off = Flags { twist_complement_k: 0.0, ..Flags::adopted() };
+    let k_star = Flags::adopted().twist_complement_k;
+    let stack = stk::SeamClass::Junction.twist_stiffness();
+    let complemented = |with_stacks: bool| {
+        let mut case = sticky_end_dimer(10, 6).expect("the assembly");
+        build_solve_model(&mut case, &off, &mut AssemblyState::default()).expect("solve model");
+        let p0 = case.pos_built.clone();
+        let joint = joint_stack(&case, &p0, &[]).expect("a seated join is stacked");
+        let stacks = seam_classes(&case, &[], Some(&joint));
+        assert_eq!(stacks.len(), 2, "{stacks:?}");
+        assert!(stacks.values().all(|&c| c == stk::SeamClass::Junction), "{stacks:?}");
+        let gain = case.model.terms.twist.as_ref().expect("twist").k_scale.clone();
+        let none = std::collections::HashMap::new();
+        let stats = twist_complement(
+            &mut case.model,
+            &p0,
+            Some(&p0),
+            k_star,
+            None,
+            if with_stacks { &stacks } else { &none },
+        )
+        .expect("the truss factorizes")
+        .expect("a twist term");
+        let tw = case.model.terms.twist.as_ref().expect("twist");
+        let k: Vec<f64> = tw.k_scale.iter().map(|s| s * tw.k).collect();
+        (tw.steps.clone(), k, gain, stacks, stats)
+    };
+    let (steps, k_duplex, gain, stacks, plain) = complemented(false);
+    let (_, k_stack, _, _, stats) = complemented(true);
+    assert_eq!(plain.stack_steps, [0; 3]);
+    assert!(!plain.line().contains("stack of two helices"), "{}", plain.line());
+    assert_eq!((stats.stack_steps, stats.stack_stiffer), ([2, 0, 0], 0));
+    assert!(stats.line().contains("2 step(s) across a stack of two helices"), "{}", stats.line());
+    let mut seen = 0;
+    for (i, &(a1, b1, a2, b2)) in steps.iter().enumerate() {
+        let (p, q) = ((a1.min(b1), a1.max(b1)), (a2.min(b2), a2.max(b2)));
+        if stacks.contains_key(&(p.min(q), p.max(q))) {
+            // The truss alone holds less than the stack's stiffness at a nick, so the step's
+            // own stiffness falls by the whole difference of the two targets.
+            seen += 1;
+            let want = (k_star - stack) * gain[i];
+            let got = k_duplex[i] - k_stack[i];
+            assert!((got - want).abs() < 1e-6 * want, "step {i}: {got} against {want}");
+            assert!(k_stack[i] > 0.0 && k_stack[i] < stack * gain[i]);
+        } else {
+            assert_eq!(k_stack[i], k_duplex[i], "step {i} is a duplex step either way");
+        }
+    }
+    assert_eq!(seen, 2);
+}
+
 // ─── a branched kissing loop between copies ─────────────────────────────────
 
 /// The `()` pairs of a dot-bracket, ascending (`[]` is the loop the tile declares).

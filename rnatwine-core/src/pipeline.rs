@@ -1687,18 +1687,48 @@ pub fn build_solve_model(
             .ring_closed
             .and(case.assembly.as_ref())
             .and_then(|a| a.layout.uniform_len().map(|l| (a.copies, l)));
+        // A step across a stack of two helices is complemented to the stiffness measured there.
+        let stacks = seam_classes(case, &seams, joint.as_ref());
         if let Some(stats) = twist_complement(
             &mut case.model,
             &p0,
             complement_ref.as_ref(),
             flags.twist_complement_k,
             ring,
+            &stacks,
         )? {
             state.twist_complement = Some(stats.line());
         }
     }
 
     Ok(())
+}
+
+/// A seam's two pairs, each `(min, max)`, the lower pair first.
+type SeamPairs = ((usize, usize), (usize, usize));
+
+/// The class of every coaxial seam, the design's own and those of the duplex joins between
+/// copies, by its two pairs ([`stk::seam_class`]).
+fn seam_classes(
+    case: &RelaxationCase,
+    seams: &[stk::CoaxialSeam],
+    joint: Option<&JointStack>,
+) -> std::collections::HashMap<SeamPairs, stk::SeamClass> {
+    let mut paired = vec![false; case.pos_built.len()];
+    for &(i, j) in &case.pairs {
+        paired[i] = true;
+        paired[j] = true;
+    }
+    let pair = |(a, b): (usize, usize)| (a.min(b), a.max(b));
+    let joined = joint.map_or(&[][..], |js| &js.seams[js.n_design_seams..]);
+    seams
+        .iter()
+        .chain(joined)
+        .map(|s| {
+            let (p, q) = (pair(s.p1), pair(s.p2));
+            ((p.min(q), p.max(q)), stk::seam_class(s, &case.strands, &paired))
+        })
+        .collect()
 }
 
 /// Set each twist step's stiffness to `max(0, k_star - K_truss)` (refactor step R14).
@@ -1713,7 +1743,10 @@ pub fn build_solve_model(
 /// [`crate::solve::twist::COMPLEMENT_PIVOT_FLOOR`]: a regularized solve, not a pseudo-inverse.
 /// The optional terms are not part of the truss and are named in the run log. On a ring solved
 /// as one (`ring`: its copies and sites per copy) each step's `K_truss` is the mean over its
-/// images in the other copies ([`alike_over_copies`]). `None` without a twist term.
+/// images in the other copies ([`alike_over_copies`]). A step across a stack of two helices
+/// (`stacks`: the seam's pairs and class) takes its class's stiffness
+/// ([`stk::SeamClass::twist_stiffness`]) for `k_star`: a stack twists more freely than a duplex
+/// step, and bends no more freely. `None` without a twist term.
 ///
 /// # Errors
 /// Without a reference geometry, or when the truss Hessian does not factorize.
@@ -1723,6 +1756,7 @@ fn twist_complement(
     p_ref: Option<&Positions>,
     k_star: f64,
     ring: Option<(usize, usize)>,
+    stacks: &std::collections::HashMap<SeamPairs, stk::SeamClass>,
 ) -> Result<Option<crate::solve::twist::ComplementStats>> {
     use crate::solve::twist as twm;
     match model.terms.twist.as_ref() {
@@ -1796,7 +1830,19 @@ fn twist_complement(
             bs.iter().map(|b| b.iter().map(|&(s, _)| s).collect()).collect();
         (copies, alike_over_copies(&mut k_truss, &sites, copies, copy_nt))
     });
+    let (mut stack_steps, mut stack_stiffer) = ([0usize; 3], 0usize);
+    for i in 0..tw.steps.len() {
+        let (a1, b1, a2, b2) = tw.steps[i];
+        let (p, q) = ((a1.min(b1), a1.max(b1)), (a2.min(b2), a2.max(b2)));
+        if let Some(&class) = stacks.get(&(p.min(q), p.max(q))) {
+            tw.k_scale[i] *= class.twist_stiffness() / k_star;
+            stack_steps[class as usize] += 1;
+            stack_stiffer += usize::from(k_truss[i] > k_star * tw.k_scale[i]);
+        }
+    }
     let mut stats = tw.set_complement(&k_truss, k_star);
+    stats.stack_steps = stack_steps;
+    stats.stack_stiffer = stack_stiffer;
     stats.copies_alike = copies_alike;
     stats.seconds = t0.elapsed().as_secs_f64();
     stats.n_negative_pivots = fac.n_negative();

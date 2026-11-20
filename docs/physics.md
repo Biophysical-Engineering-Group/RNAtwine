@@ -41,7 +41,8 @@ hold:
 - the helix does not continue over an opposite-strand bulge (every nucleotide between the
   partners unpaired, a kissing-loop loop counting as unpaired);
 - the two pairs fail the coaxial test: pair midpoints closer than `COAXIAL_STEP_MID_NM`
-  (0.6 nm) with rung vectors within `COAXIAL_STEP_RUNG_DEG` (45°);
+  (0.6 nm) with rung vectors within `COAXIAL_STEP_RUNG_DEG` (60°: the twist across a stack of
+  two helices runs to 59° at the 95th percentile of the stacks measured, below);
 - neither nucleotide is in a kissing-loop pair, since a stem-to-loop weld is not a crossover.
 
 The built span plays no part. A 1.011 nm crossover (1.187 oU, under the 1.2 oU threshold
@@ -412,10 +413,10 @@ between windows. The comb reads it below `CURV_THRESHOLD_DEG` and rests it strai
 magnitude, which also charges that bow, and reads the placed stack 3-11% stiffer than the drawn
 one, against 63-78% softer as read.
 
-**Crossover steps at a released lock.** A crossover step (`EdgeClass::Crossov`) normally rests
+**Crossover steps at a lock's helices.** A crossover step (`EdgeClass::Crossov`) normally rests
 at `CROSSOVER_REST_NM`. Inside a lock it is caged at its imported length instead. When the
-step's nucleotides leave the lock for a helix, or belong to a run the annotator added, it
-keeps its built length as rest. Resting those steps at 0.920 nm put the Tetrahymena monomer
+step's nucleotides are lock nucleotides that lie in a helix, or belong to a run the annotator
+added, it keeps its built length as rest. Resting those steps at 0.920 nm put the Tetrahymena monomer
 at 574 pN nm of stretch at build, from three steps (192-193, built at 0.474 nm, and the P13 ends
 326-327 and 332-333). With built rests the build has 0.048 pN nm of stretch and the relax ends
 at 0.526 pN nm.
@@ -497,6 +498,24 @@ a bending persistence length in the measured 57-72 nm range. Three changes carry
   the ring report's gradient asymmetry read up to 2.4e-3). `twist_scale` = 0.035 is the uniform
   stiffness used only with the complement off, and the complement needs the one-turn read
   (`twist_axis = "one_turn"`; the midpoint read is refused).
+- **Twist across a stack of two helices.** Where one helix stacks on the next (a coaxial seam:
+  a crossover exit, a junction, a nick, a bulge, a duplex join between copies) the step is
+  complemented to the stiffness measured at such stacks instead of `K*`:
+  `kT / sd^2` with `sd` the spread of the twist across the stack, by what the strand that is not
+  continuous does there (`stacking::SeamClass`, `SEAM_TWIST_SD_DEG`). It leaves or ends, 8.4°
+  (199 pN·nm/rad²); it runs on through one unpaired nucleotide, 10.0° (141); through 2 to 10,
+  14.7° (65). The spreads are of 79 stacked interfaces (16, 50 and 13) in five ribosomal RNA
+  chains (the 23S of 1S72, 4YBB and 1VY4; the 16S of 4YBB and 1VY4), each a strand passing
+  straight from one helix into the next, read between two-pair ideal-duplex frames on the
+  idealized sites and kept when stacked (axis bend at most 30°, offset at most 0.45 nm, two-step
+  rise 0.35-0.85 nm); the twist there is 42° ± 11° over all, 21-59° from the 5th to the 95th
+  percentile. They are spreads between interfaces, so they bound one interface's freedom from
+  above. Only the twist target moves: the seam's diagonals, bending triples and axis-bend
+  windows are as before, so a stack bends no more freely (thermal spread of the join nick of a
+  two-copy duplex join: twist 3.4° to 5.3°, bend 5.1° to 5.2°). Where the truss alone already
+  holds more than the target the step gets no twist term and stays as stiff as the truss makes
+  it (every crossover seam of a multi-helix tile, 287-1290 pN·nm/rad²), which the log's
+  `twist complement` line counts. The step rests at its built twist.
 
 On the 100-bp duplex the truss median is 1090 pN·nm/rad², the same from every source. Seven
 sources (the drawing, two imports, the regularised drawing and three scattered drawings) at 40,

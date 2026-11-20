@@ -156,7 +156,7 @@ fn cell(
 }
 
 #[test]
-fn lock_nucleotides_in_a_run_move_to_the_helix_and_the_rest_of_the_lock_keeps_its_shape() {
+fn lock_nucleotides_in_a_run_are_caged_where_the_helix_is_placed_and_the_lock_stays_whole() {
     let mut e = Export {
         version: "test".into(),
         cells: vec![
@@ -175,19 +175,21 @@ fn lock_nucleotides_in_a_run_move_to_the_helix_and_the_rest_of_the_lock_keeps_it
         seats: Vec::new(),
         carried_nt: (0..16).collect(),
     };
+    let before = e.clone();
     let helix: BTreeSet<usize> = [1, 5, 8, 12, 14].into_iter().collect();
-    let (removed, dropped) = release_from_locks(&mut e, &helix);
-    assert_eq!(removed, vec![5, 8, 12, 14], "the stem cell keeps nucleotide 1");
-    assert_eq!(dropped, 1, "the 3-site lock left with 2 is dropped");
-    assert_eq!(e.cells.len(), 3);
-    assert_eq!(e.n_carried, 1);
-    assert_eq!(e.cells[0].sites, vec![0, 1, 2, 3]);
-    assert_eq!(e.cells[1].sites, vec![4, 6, 7]);
-    assert_eq!(e.cells[1].pairs, vec![(0, 2)], "(4,7) survives as local (0,2); (5,6) goes");
-    assert_eq!(e.cells[1].coords_nm, vec![[4.0, 0.0, 0.0], [6.0, 0.0, 0.0], [7.0, 0.0, 0.0]]);
-    assert_eq!(e.cells[2].sites, vec![9, 10, 11]);
-    assert_eq!(e.cells[2].pairs, vec![(0, 2)], "(9,11) survives; (8,12) went with its sites");
-    assert_eq!(e.cells[2].sequence.len(), 3);
+    let pos: Vec<Vec3> = (0..16).map(|g| [g as f64, 1.0, -2.0]).collect();
+    let placed = place_lock_sites(&mut e, &helix, &pos);
+    assert_eq!(placed, vec![5, 8, 12, 14], "the stem cell's nucleotide 1 is not a lock's");
+    assert_eq!(e.cells.len(), 4, "no lock is dropped, however few of its sites lie off a helix");
+    assert_eq!(e.n_carried, 2);
+    assert_eq!(e.cells[0], before.cells[0]);
+    for (c, b) in e.cells.iter().zip(&before.cells).skip(1) {
+        assert_eq!((&c.sites, &c.pairs, &c.sequence), (&b.sites, &b.pairs, &b.sequence));
+        for ((x, x0), g) in c.coords_nm.iter().zip(&b.coords_nm).zip(&c.sites) {
+            let want = if helix.contains(g) { pos[*g] } else { *x0 };
+            assert_eq!(*x, want, "nucleotide {g}");
+        }
+    }
 }
 
 #[test]

@@ -6,6 +6,42 @@ CI and publishes the wheels (`.github/workflows/`).
 
 ## Unreleased
 
+- **Stacks of two helices: measured twist freedom, and imported cores caged whole.** Three
+  changes to how one helix is held on the next.
+  - *Twist at a stack.* A step across a stack of two helices (a coaxial seam: a crossover exit,
+    a junction, a nick, a bulge, a duplex join between copies) is complemented to the stiffness
+    measured at such stacks instead of `K*` = 1145 pN·nm/rad²: 199 where the other strand
+    leaves or ends, 141 over a one-nucleotide bulge, 65 over a longer one (`kT / sd^2` at 8.4°,
+    10.0° and 14.7°, the spread of the twist across 79 stacked helix-to-helix interfaces in
+    five ribosomal RNA chains: 1S72, 4YBB, 1VY4). Bend, offset and rise at the stack are held
+    as before. Where the truss alone is stiffer than the target the step stays as stiff as the
+    truss, which is every crossover seam of a multi-helix tile; the `twist complement` line
+    counts them. The coaxial step test's rung bound goes from 45° to 60°, since the twist
+    across those stacks runs to 59° at the 95th percentile and the old bound read a third of
+    them as crossovers; no step of the four drawn designs below falls between the two.
+  - *Locks stay whole.* An import lock keeps its paired nucleotides: they are caged where the
+    idealization places their helices. Before, they left the lock, a lock left with fewer than
+    three sites was dropped, and a stem then hung from the motif by one backbone step (the
+    1SER tRNA unit: its cage shrank to the 21 unpaired nucleotides and the unit had three
+    whole-arm modes with no stiffness). Every design with a lock file is affected.
+  - *`rnatwine import --cage cores`, the new default.* Every unpaired nucleotide the structure
+    holds in place is locked with what holds it, whatever the cluster's size: the rigid
+    clusters of the interaction network and the clusters of unexplained base contacts, outside
+    library loops and connector sites. `contacts` (the old default) and `interactions` remain
+    and lock only the large clusters. The 1SER tRNA unit imports with one lock of 31
+    nucleotides, including the two variable-arm contacts; 7JQQ chain K, which had no lock,
+    with seven over 65 of its 123 nucleotides, the three-way junction among them. A design
+    folder keeps the lock file it has until it is imported again.
+  - Measured on this build, adopted before and after: 5HT-A 182.37 to 181.33 pN·nm (C1' rms to
+    7PTQ 10.86 to 10.79 Å); 6HB-C young 434.20 to 425.64 (to 7PTK 6.61 to 6.76 Å); the 5HT-B
+    3X sheet 517.69 to 516.11 (mean distance to EMD-13592 2.12 to 2.11 Å); 5HT-B 205.19 to
+    190.66 (to 7PTS 8.25 to 9.45 Å). 5HT-B has that second minimum under the old model too
+    (192.45 when started from the new result, 9.48 Å); the relax from the drawing now reaches it. All converge with
+    no hard clash and every kissing loop formed; 5HT-B ends on `converged_newton`.
+  *Code:* `stacking::{SeamClass, seam_class, SEAM_TWIST_SD_DEG}`, `pipeline::{seam_classes,
+  twist_complement}`, `units::COAXIAL_STEP_RUNG_DEG`, `idealize::place_lock_sites`,
+  `import::CageScheme::Cores`. docs/physics.md ("Twist across a stack of two helices"),
+  docs/pdb_import.md ("Locks").
 - **mmCIF from the app.** The Export page's full-atom export offers mmCIF (`.cif`) beside `.pdb`,
   and proposes mmCIF for a structure whose strands, residues or atoms do not fit PDB's columns
   (`rnatwine_pdb::write::pdb_holds`).

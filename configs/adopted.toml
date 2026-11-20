@@ -60,9 +60,11 @@ twist_axis = "one_turn"
 # step's rise (helix_rise_k, read on the offset-cancelling stencil) and its rise-twist coupling
 # (helix_rise_twist_k); the axis-bend term is scaled to the persistence length. Each twist
 # step's stiffness is the torsional complement max(0, K* - K_truss) of what the bonded truss
-# already holds there (twist_complement_k), so a step at a seam, a nick or a softened clasp
-# stem is held as firmly as a step inside a duplex; twist_scale is the uniform stiffness
-# used only with the complement off.
+# already holds there (twist_complement_k), so a step at a softened clasp stem is held as
+# firmly as a step inside a duplex. A step across a stack of two helices (a seam, a nick, a
+# bulge, a duplex join) takes the stiffness measured at such stacks for K* instead (199, 141
+# or 65 pN nm/rad^2 by what the other strand does there; docs/physics.md). twist_scale is the
+# uniform stiffness used only with the complement off.
 twist_scale = 0.035
 helix_rise_k = 850.0
 helix_rise_twist_k = 45.0
