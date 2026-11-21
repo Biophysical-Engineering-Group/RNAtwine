@@ -20,7 +20,8 @@ use crate::raster;
 use crate::render::Uniforms;
 
 /// A texture egui has handed out: the font atlas, mostly.
-struct Texture {
+#[derive(Default)]
+pub(super) struct Texture {
     size: [usize; 2],
     px: Vec<Color32>,
     /// Whether the picture repeats outside 0..1 (the twine tile) or stops at its edge.
@@ -29,7 +30,7 @@ struct Texture {
 
 impl Texture {
     /// Write a whole image or a patch of one.
-    fn set(&mut self, d: &ImageDelta) {
+    pub(super) fn set(&mut self, d: &ImageDelta) {
         let ImageData::Color(img) = &d.image;
         let [w, h] = img.size;
         match d.pos {
@@ -69,14 +70,46 @@ impl Texture {
     }
 }
 
-/// An opaque picture being painted: gamma-encoded RGB in 0..1, row by row.
-struct Canvas {
-    w: usize,
-    h: usize,
-    rgb: Vec<[f32; 3]>,
+/// A picture being painted: gamma-encoded premultiplied RGBA in 0..1, row by row. The shell's
+/// is opaque once its panels are painted; an overlay's starts clear.
+pub(super) struct Canvas {
+    pub(super) w: usize,
+    pub(super) h: usize,
+    pub(super) px: Vec<[f32; 4]>,
 }
 
 impl Canvas {
+    /// A clear canvas of `w` x `h` pixels.
+    pub(super) fn clear(w: usize, h: usize) -> Self {
+        Self { w, h, px: vec![[0.0; 4]; w * h] }
+    }
+
+    /// Paint egui's tessellated output `prims`, at `ppp` pixels per point, with the textures
+    /// it uses; a paint callback is left to `view`, given its rectangle and clip.
+    pub(super) fn paint(
+        &mut self,
+        prims: &[ClippedPrimitive],
+        textures: &HashMap<TextureId, Texture>,
+        ppp: f32,
+        mut view: impl FnMut(&mut Self, egui::Rect, [usize; 4]),
+    ) {
+        let (w, h) = (self.w, self.h);
+        let px = |x: f32, max: usize| ((x * ppp).round().max(0.0) as usize).min(max);
+        for ClippedPrimitive { clip_rect: r, primitive } in prims {
+            let clip = [px(r.min.x, w), px(r.min.y, h), px(r.max.x, w), px(r.max.y, h)];
+            match primitive {
+                Primitive::Mesh(m) => {
+                    let Some(tex) = textures.get(&m.texture_id) else { continue };
+                    for t in m.indices.as_chunks::<3>().0 {
+                        let v = [0, 1, 2].map(|k| &m.vertices[t[k] as usize]);
+                        self.triangle(v, tex, clip, ppp);
+                    }
+                }
+                Primitive::Callback(cb) => view(self, cb.rect, clip),
+            }
+        }
+    }
+
     /// Fill one triangle of an egui mesh inside `clip` (x0, y0, x1, y1 in pixels).
     fn triangle(&mut self, mut v: [&Vertex; 3], tex: &Texture, clip: [usize; 4], ppp: f32) {
         let edge = |a: [f32; 2], b: [f32; 2], c: [f32; 2]| {
@@ -111,8 +144,8 @@ impl Canvas {
                 let mix = |f: &dyn Fn(usize) -> f32| b[0] * f(0) + b[1] * f(1) + b[2] * f(2);
                 let t = tex.sample(mix(&|k| v[k].uv.x), mix(&|k| v[k].uv.y));
                 let src: [f32; 4] = std::array::from_fn(|k| mix(&|i| col[i][k]) * t[k]);
-                let dst = &mut self.rgb[y * self.w + x];
-                for k in 0..3 {
+                let dst = &mut self.px[y * self.w + x];
+                for k in 0..4 {
                     dst[k] = src[k] + dst[k] * (1.0 - src[3]);
                 }
             }
@@ -122,8 +155,8 @@ impl Canvas {
 
 /// The app, a context to draw it in, and the textures that context has handed out.
 pub struct Shell {
-    ctx: egui::Context,
-    app: RnatwineApp,
+    pub(super) ctx: egui::Context,
+    pub(super) app: RnatwineApp,
     /// Window size in points, and pixels per point.
     size: [f32; 2],
     ppp: f32,
@@ -145,7 +178,7 @@ impl Shell {
     }
 
     /// Run one frame of the app, a quarter of a second after the last.
-    fn frame(&mut self) -> Vec<ClippedPrimitive> {
+    pub(super) fn frame(&mut self) -> Vec<ClippedPrimitive> {
         let mut raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size.into())),
             time: Some(self.time),
@@ -161,11 +194,7 @@ impl Shell {
         let app = &mut self.app;
         let out = self.ctx.run_ui(raw, |ui| eframe::App::ui(app, ui, &mut frame));
         for (id, deltas) in &out.textures_delta.set {
-            let t = self.textures.entry(*id).or_insert(Texture {
-                size: [0, 0],
-                px: Vec::new(),
-                repeat: false,
-            });
+            let t = self.textures.entry(*id).or_default();
             deltas.iter().for_each(|d| t.set(d));
         }
         self.ctx.tessellate(out.shapes, out.pixels_per_point)
@@ -187,24 +216,12 @@ impl Shell {
 
     /// Paint one frame's output.
     fn paint(&self, prims: &[ClippedPrimitive]) -> raster::Image {
-        let px = |x: f32, max: usize| ((x * self.ppp).round().max(0.0) as usize).min(max);
-        let (w, h) = (px(self.size[0], usize::MAX), px(self.size[1], usize::MAX));
-        let mut c = Canvas { w, h, rgb: vec![[0.0; 3]; w * h] };
-        for ClippedPrimitive { clip_rect: r, primitive } in prims {
-            let clip = [px(r.min.x, w), px(r.min.y, h), px(r.max.x, w), px(r.max.y, h)];
-            match primitive {
-                Primitive::Mesh(m) => {
-                    let Some(tex) = self.textures.get(&m.texture_id) else { continue };
-                    for t in m.indices.as_chunks::<3>().0 {
-                        let v = [0, 1, 2].map(|k| &m.vertices[t[k] as usize]);
-                        c.triangle(v, tex, clip, self.ppp);
-                    }
-                }
-                Primitive::Callback(cb) => self.paint_view(&mut c, cb.rect, clip),
-            }
-        }
-        let rgba = c.rgb.iter().flat_map(|p| {
-            let [r, g, b] = p.map(|x| (x.clamp(0.0, 1.0) * 255.0).round() as u8);
+        let px = |x: f32| (x * self.ppp).round().max(0.0) as usize;
+        let (w, h) = (px(self.size[0]), px(self.size[1]));
+        let mut c = Canvas::clear(w, h);
+        c.paint(prims, &self.textures, self.ppp, |c, rect, clip| self.paint_view(c, rect, clip));
+        let rgba = c.px.iter().flat_map(|p| {
+            let [r, g, b] = [p[0], p[1], p[2]].map(|x| (x.clamp(0.0, 1.0) * 255.0).round() as u8);
             [r, g, b, 255]
         });
         raster::Image { width: w as u32, height: h as u32, rgba: rgba.collect() }
@@ -225,12 +242,13 @@ impl Shell {
         if w == 0 || h == 0 || x0 >= c.w || y0 >= c.h {
             return;
         }
-        let bg = c.rgb[y0 * c.w + x0];
-        let img = raster::render(&self.app.draw, &u, w as u32, h as u32, bg);
+        let bg = c.px[y0 * c.w + x0];
+        let img = raster::render(&self.app.draw, &u, w as u32, h as u32, [bg[0], bg[1], bg[2]]);
         for y in y0.max(clip[1])..(y0 + h).min(clip[3]) {
             for x in x0.max(clip[0])..(x0 + w).min(clip[2]) {
                 let s = &img.rgba[((y - y0) * w + (x - x0)) * 4..][..3];
-                c.rgb[y * c.w + x] = [s[0], s[1], s[2]].map(|v| f32::from(v) / 255.0);
+                let [r, g, b] = [s[0], s[1], s[2]].map(|v| f32::from(v) / 255.0);
+                c.px[y * c.w + x] = [r, g, b, 1.0];
             }
         }
     }

@@ -59,9 +59,12 @@ fn the_derived_stiffness_matches_its_closed_form() {
     // The other two readings, pinned so the asymmetry stays visible.
     let both_scaled = (crate::solve::curl::K_CURL * crate::solve::curl::CURL_SCALE_DEFAULT)
         / (K_PROPELLER * crate::units::PROPELLER_SCALE);
-    assert!((both_scaled - 1.880_578_918_579_699).abs() < 1e-9, "{both_scaled}");
-    // Adopted, curl still outprices propeller: the rule the two scales keep.
-    assert!(both_scaled > 1.0);
+    assert!((both_scaled - 0.598_024_096_108_344_4).abs() < 1e-9, "{both_scaled}");
+    // Adopted, both stiffnesses of the final stage come from the deposits' spread and are near
+    // equal; in the first relax the propeller outprices curl.
+    let final_stage = (crate::solve::curl::K_CURL * crate::solve::curl::CURL_SCALE_DEFAULT)
+        / (K_PROPELLER * crate::solve::xobend::XO_PROPELLER_SCALE);
+    assert!((final_stage - 0.967_676_530_919_651_1).abs() < 1e-9, "{final_stage}");
     let neither = crate::solve::curl::K_CURL / K_PROPELLER;
     assert!((neither - 5.641_736_755_739_098).abs() < 1e-9, "{neither}");
 }

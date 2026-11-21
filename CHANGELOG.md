@@ -6,6 +6,42 @@ CI and publishes the wheels (`.github/workflows/`).
 
 ## Unreleased
 
+- **Render mode: the 3D view to PNG from the command line, with no window.**
+  - *App.* `RNAtwine --render <script.toml> <out dir> [--only a,b] [--cpu]` draws each image of
+    a script, and `RNAtwine --render-one <design.dat | run.rtrun | name> <out.png> [options]`
+    one image from flags, as the 3D view alone: no panels, loop handles, labels or caption, at
+    a chosen size, on a transparent ground, the view's ground or a color. The app runs headless
+    and capture mode's runner puts each state on it (design, setup, run, relax, reference, view,
+    geometry, colors, View options, camera, lamp). The view is drawn through the function Export
+    image draws with (`image_export::draw`), on a GPU device made without a surface, or on the
+    CPU rasteriser when there is no adapter, which the log and the manifest say. The camera's
+    new `fit` frames everything drawn to a margin; `size` may be a width alone. Each image is
+    `<name>.png`, with `manifest.json` and `render.log`; the manifest records the run on screen
+    (energy, termination, hard clashes, loops formed, and the app's status line). Its numbers
+    are the app's: a run file is restored under its recorded flags and scored by this
+    version's model, so a run saved before a model change scores again (the young 6HB-C run
+    saved at 434.200806 scores 391.649669 on this build, as the app scores it).
+    docs/app.md, "Render mode".
+  - *Export image.* When the CPU stands in for the GPU, a transparent ground is now kept
+    transparent (it was drawn on the view's ground). *Code:* `raster::render_with`.
+  - *Tests.* The script reader (every key, unknown keys, ranges, the one-image flags) and
+    renders of the fixture design on the CPU: a transparent ground clear at the corners and
+    opaque on the model, the size kept, the framing at its margin, the same bytes from two
+    renders, and the loop handles painted only when shown; a relax and a reopened run in a
+    render give the session's numbers (the relax Relax starts, and the run file it saves).
+
+- **Crossover constants read from the deposits (model change).** The final crossover stage's
+  stiffnesses and the curl stiffness are kT over the variance of the model's own readings on five
+  deposits (7PTL, 7PTK, 7PTQ, 7PTS, 7QDU), and the propeller rest is their mean departure from the
+  drawing: crossover bend 121.3 pN·nm/rad² (88 records; was 1000), propeller rest 12.2 degrees off
+  the drawing (32 records; was 16) at `propeller_scale` 0.0927 in the final stage (23 pN·nm/rad²;
+  was 1.5), and `curl_scale` 0.0159 (22.3 pN·nm/rad², 46 records; was 0.05). Each is a lower bound,
+  since the spread includes model error and context. The bend rest (-8.4 degrees, the median) and
+  the first relax's `propeller_scale` (0.15, which the final stage replaces) are unchanged.
+  Results change. *Code:* `solve::xobend` (`XO_BEND_K`, `XO_PROPELLER_OFFSET_DEG`,
+  `XO_PROPELLER_SCALE`), `units::CURL_SCALE`, `configs/adopted.toml`; the removed-flag table reads
+  the three constants.
+
 - **pRNA foot starts rebuilt on the star rings.**
   - *Library.* The 19 foot-to-foot starts (`starts/prna_foot/`) are rebuilt by the manuscript's
     generator (`build_shu2013_footfoot_starts.py`) from rings 3 to 7 relaxed on this build from

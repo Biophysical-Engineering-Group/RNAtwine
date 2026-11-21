@@ -36,8 +36,9 @@ crossover_natural = true
 crossover_rest_source = "deposit"
 crossover_unit = "deposit"
 steric_relief = true
-# Curl halved and propeller softened on a screen against 7PTL, 7PTK and EMD-13592 (2026-09-29).
-curl_scale = 0.05
+# Curl stiffness from the spread of the 46 curl records in five deposits (kT over the variance,
+# a lower bound); 0.05 before, from a screen against 7PTL, 7PTK and EMD-13592 (2026-09-29).
+curl_scale = 0.0159
 k_diagonal_bend = 8065.0
 k_stack_scale = 4.0
 kl_family = ""
@@ -72,12 +73,12 @@ axis_bend_lp_scale = 1.13
 twist_complement_k = 1145.0
 
 # The final crossover stage (2026-10-02): once the fold has found its basin, relax again with
-# each helix at a crossover bent away from the helix it crosses to (rest 8.4 degrees, the
-# deposits' median), the propeller rested 16 degrees off the drawing at scale 1.5, and the
-# domain-bend drive off. Started from the drawing these terms pull young 6HB-C out of its
-# conformer, so they act once the fold is done. Judged on the experimental-set figure
-# (7PTL, 7PTK, 7PTQ, 7PTS, the 5HT-B three-tile map, 9SD9, 9ZCC): better on 7PTL, 7PTS and
-# the map, worse on 7PTK (+0.14 nm) and 7PTQ (+0.06 nm).
+# each helix at a crossover bent away from the helix it crosses to and the propeller rested
+# off the drawing, with the domain-bend drive off. Started from the drawing these terms pull
+# young 6HB-C out of its conformer, so they act once the fold is done. Rests and stiffnesses
+# are read from five deposits (7PTL, 7PTK, 7PTQ, 7PTS, 7QDU): bend rest 8.4 degrees (median),
+# stiffness 121 pN nm/rad^2; propeller 12.2 degrees off the drawing (mean departure),
+# 23 pN nm/rad^2; each stiffness kT over the records' variance (2026-11-17).
 xo_stage = true
 # Every copy of a ring solved as the image of copy 0 (2026-10-09; `solve::symmetry`): only the
 # turn between copies is imposed. An assembly that is not a ring is solved without it.

@@ -23,7 +23,7 @@ twist_axis         = "one_turn"
 kl_cage_ramp       = true
 
 curl_term        = true
-curl_scale       = 0.05
+curl_scale       = 0.0159
 propeller_term   = true
 propeller_scale  = 0.15
 k_diagonal_bend  = 8065.0
@@ -37,7 +37,7 @@ k_stack_scale    = 4.0
 fn the_adopted_config_parses_to_the_adopted_effective_values() {
     let c = Config::from_toml(ADOPTED).expect("adopted.toml parses");
     assert_eq!(c.flags, Flags::adopted(), "the embedded copy has drifted from Flags::adopted()");
-    assert_eq!(c.flags.curl_scale, 0.05);
+    assert_eq!(c.flags.curl_scale, 0.0159);
     assert_eq!(c.flags.propeller_scale, 0.15);
     assert_eq!(c.flags.k_diagonal_bend, Some(8065.0));
     assert!((c.flags.k_stack_scale - 4.0).abs() < 1e-15);

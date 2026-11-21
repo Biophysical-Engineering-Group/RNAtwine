@@ -180,6 +180,9 @@ pub struct Runner {
     gpu: bool,
     /// The harness writes pictures (else it checks the states only).
     pictures: bool,
+    /// Run for the render mode ([`super::render_mode`]): the pictures and the manifest are the
+    /// render's, and the window's layout is not checked.
+    still: bool,
     /// The shot being taken, by index: also the tag on its GPU picture.
     at: usize,
     phase: Phase,
@@ -227,14 +230,47 @@ impl Runner {
     /// # Errors
     /// When `out` or its log cannot be made.
     pub fn new(script: Script, out: &Path, gpu: bool) -> Result<Self> {
+        let mut r = Self::open(script, out, gpu, Some("capture.log"), false)?;
+        let (w, n) = (r.script.window, r.script.shots.len());
+        r.say(&format!(
+            "{}: {n} shot(s), window {} x {} points at {} pixels per point, into {}{}",
+            r.script.path.display(),
+            w.width,
+            w.height,
+            w.ppp,
+            out.display(),
+            if gpu { "" } else { " (CPU raster)" }
+        ));
+        Ok(r)
+    }
+
+    /// A runner for the render mode: each state put on the headless app as the harness puts
+    /// it, the picture left to the render ([`Self::take_paint`]), which writes the manifest.
+    /// The log is `<out>/<log>`, or the terminal alone for `None`.
+    ///
+    /// # Errors
+    /// When `out` or its log cannot be made.
+    pub(in crate::app) fn for_render(
+        script: Script,
+        out: &Path,
+        log: Option<&str>,
+    ) -> Result<Self> {
+        Self::open(script, out, false, log, true)
+    }
+
+    fn open(script: Script, out: &Path, gpu: bool, log: Option<&str>, still: bool) -> Result<Self> {
         std::fs::create_dir_all(out).with_context(|| format!("making {}", out.display()))?;
-        let log = std::fs::File::create(out.join("capture.log")).context("capture.log")?;
+        let log = match log {
+            Some(name) => Some(std::fs::File::create(out.join(name)).context(name.to_string())?),
+            None => None,
+        };
         let now = Instant::now();
-        let mut r = Self {
+        Ok(Self {
             script,
             out: out.to_path_buf(),
             gpu,
             pictures: true,
+            still,
             at: 0,
             phase: Phase::Begin { frames: 0, asked: false },
             acts: VecDeque::new(),
@@ -249,7 +285,7 @@ impl Runner {
             started: now,
             problems: Vec::new(),
             entries: Vec::new(),
-            log: Some(log),
+            log,
             pointer: None,
             pointer_was: false,
             scroll: None,
@@ -257,18 +293,7 @@ impl Runner {
             stop: None,
             actual: None,
             library: None,
-        };
-        let (w, n) = (r.script.window, r.script.shots.len());
-        r.say(&format!(
-            "{}: {n} shot(s), window {} x {} points at {} pixels per point, into {}{}",
-            r.script.path.display(),
-            w.width,
-            w.height,
-            w.ppp,
-            out.display(),
-            if gpu { "" } else { " (CPU raster)" }
-        ));
-        Ok(r)
+        })
     }
 
     /// In the harness: check the states without writing pictures.
@@ -305,13 +330,19 @@ impl Runner {
         }
     }
 
-    fn say(&mut self, line: &str) {
+    /// Write `line` to the terminal and the log, after the time since the start.
+    pub(in crate::app) fn say(&mut self, line: &str) {
         let t = self.started.elapsed().as_secs();
         let line = format!("[{:02}:{:02}] {line}", t / 60, t % 60);
         eprintln!("{line}");
         if let Some(f) = self.log.as_mut() {
             let _ = writeln!(f, "{line}");
         }
+    }
+
+    /// The shot last pictured: its name and its problems.
+    pub(in crate::app) fn last_entry(&self) -> Option<(&str, &[String])> {
+        self.entries.last().map(|e| (e.name.as_str(), e.problems.as_slice()))
     }
 
     fn problem(&mut self, p: String) {
@@ -815,6 +846,15 @@ impl Runner {
         app.breathing = s.thermal;
         app.leaving = s.window == Some(Panel::Quit);
         app.view.show_built = s.drawn_model;
+        if let Some(v) = s.show {
+            app.loop_ui.hide_labels = !v.loop_labels;
+            app.view.show_rungs = v.base_pairs;
+            app.view.show_kl = v.loop_bonds;
+            app.view.show_bkl = v.bkl_bonds;
+            app.view.show_crossovers = v.crossovers;
+            app.view.show_clashes = v.clashes;
+            app.view.dim_unhighlighted = v.dim_rest;
+        }
         // Runs: "compare to" on the session's other run.
         let other =
             app.history.entries().iter().map(|e| e.id).find(|&id| Some(id) != app.compared_run());
@@ -915,8 +955,10 @@ impl Runner {
         if self.live {
             self.held = None;
         }
-        if let Err(e) = self.write_manifest() {
-            self.say(&format!("manifest.json not written: {e:#}"));
+        if !self.still {
+            if let Err(e) = self.write_manifest() {
+                self.say(&format!("manifest.json not written: {e:#}"));
+            }
         }
         self.at += 1;
     }
@@ -1049,11 +1091,11 @@ impl Runner {
             p.push("the file opened nothing".into());
         }
         // As the harness checks: contents wider than the side panel scroll sideways, and a
-        // picture cuts them.
-        if app.side_overflow > 0.5 {
+        // picture cuts them. A render pictures the view alone.
+        if app.side_overflow > 0.5 && !self.still {
             p.push(format!("side panel contents {:.0} pt too wide", app.side_overflow));
         }
-        if app.rail_overlap > 0.5 {
+        if app.rail_overlap > 0.5 && !self.still {
             p.push(format!("rail steps {:.0} pt under its foot", app.rail_overlap));
         }
         for x in p {
@@ -1077,8 +1119,10 @@ impl Runner {
             if s.failed.is_empty() { String::new() } else { format!(": {}", names(&s)) }
         );
         self.say(&line);
-        if let Err(e) = self.write_manifest() {
-            self.say(&format!("manifest.json not written: {e:#}"));
+        if !self.still {
+            if let Err(e) = self.write_manifest() {
+                self.say(&format!("manifest.json not written: {e:#}"));
+            }
         }
         if self.gpu {
             app.leave_confirmed = true;
@@ -1138,7 +1182,7 @@ fn names(s: &Summary) -> String {
 }
 
 /// `s` as a JSON string.
-fn json(s: &str) -> String {
+pub(in crate::app) fn json(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
         match c {

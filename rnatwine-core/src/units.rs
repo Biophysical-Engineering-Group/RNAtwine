@@ -113,17 +113,16 @@ pub const K_DIAGONAL_BEND_UNSOFTENED: f64 = 919.0;
 /// Shortest paired run read as a helix, base pairs: the floor of the rigid-body domains, the
 /// capsule term and the solver's pose domains, and of the bulged-loop detector.
 pub const MIN_BP: usize = 6;
-/// `curl_scale` from `configs/adopted.toml`: curl softening applied to bending
-/// stiffness, tuned with [`K_DIAGONAL_BEND`] and [`K_STACK_SCALE`] against
-/// deposited structures, then halved from 0.1 (2026-09-29) on a screen of curl, propeller
-/// and crossover scales scored against 7PTL, 7PTK and EMD-13592, where it was the
-/// one scale that moved all three.
-pub const CURL_SCALE: f64 = 0.05;
+/// `curl_scale` from `configs/adopted.toml`: `K_CURL` times this is 22.3 pN nm/rad^2, kT over
+/// the variance of the 46 curl records in 7PTL, 7PTK, 7PTQ, 7PTS and 7QDU (SD 25.1 degrees,
+/// departure from the drawing), a lower bound. Was 0.05, from a screen against 7PTL, 7PTK
+/// and EMD-13592 (2026-09-29).
+pub const CURL_SCALE: f64 = 0.0159;
 /// `curl_scale` in the legacy set.
 pub const CURL_SCALE_LEGACY: f64 = 0.5;
-/// `propeller_scale` from `configs/adopted.toml`: curl must outprice propeller,
-/// not silence it (`K_CURL * CURL_SCALE` = 70 against `K_PROPELLER * 0.15` = 37 pN nm/rad^2).
-/// 0.15 from the same screen as [`CURL_SCALE`]; 0.25 before.
+/// `propeller_scale` from `configs/adopted.toml`, for the first relax only: the final
+/// crossover stage replaces it with `solve::xobend::XO_PROPELLER_SCALE`. 0.15 from the
+/// 2026-09-29 screen; 0.25 before.
 pub const PROPELLER_SCALE: f64 = 0.15;
 /// `k_diagonal_bend` from `configs/adopted.toml`, pN/nm: the bend-sensitive
 /// diagonal stiffness, tuned against deposited structures together with

@@ -1,12 +1,42 @@
 //! RNAtwine desktop app: load a design, solve it, view it in 3D, export PDB.
 //!
 //! `RNAtwine --capture <script.toml> <out dir>` runs a capture script instead
-//! (`rnatwine_app::app::capture`).
+//! (`rnatwine_app::app::capture`); `--render` and `--render-one` draw the 3D view to PNGs
+//! with no window (`rnatwine_app::app::render_mode`).
 
-use rnatwine_app::app::{capture, RnatwineApp};
+use rnatwine_app::app::{capture, render_mode, RnatwineApp};
 
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
+    match render_mode::from_args(&args) {
+        Ok(None) => {}
+        Ok(Some(job)) => {
+            // A render opens designs without making them the user's last.
+            rnatwine_app::prefs::freeze();
+            // 0 when every image was drawn as asked, 1 when one had a problem, 2 on an error.
+            let code = match render_mode::run(job) {
+                Ok(s) => {
+                    eprintln!(
+                        "RNAtwine: {} image(s) in {:.0} s on the {}, {} with problems",
+                        s.images,
+                        s.seconds,
+                        s.renderer,
+                        s.failed.len()
+                    );
+                    i32::from(!s.failed.is_empty())
+                }
+                Err(e) => {
+                    eprintln!("RNAtwine: {e:#}");
+                    2
+                }
+            };
+            std::process::exit(code);
+        }
+        Err(e) => {
+            eprintln!("RNAtwine: {e:#}");
+            std::process::exit(2);
+        }
+    }
     let runner = match capture::from_args(&args) {
         Ok(None) => None,
         Ok(Some((script, out))) => {

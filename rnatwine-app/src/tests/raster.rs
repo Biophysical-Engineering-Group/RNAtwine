@@ -131,3 +131,34 @@ fn an_empty_scene_renders_pure_background() {
     );
     assert_eq!(img.ink_fraction([0, 0, 0], 2), 0.0);
 }
+
+#[test]
+fn a_transparent_ground_is_clear_off_the_model_and_the_opaque_one_is_unchanged() {
+    let data = DrawData {
+        twines: Vec::new(),
+        spheres: vec![SphereInstance {
+            centre: [0.0; 3],
+            radius: 1.0,
+            colour: [0.8, 0.4, 0.2],
+            id: 0,
+        }],
+        cylinders: vec![],
+    };
+    let b = Bounds { min: [-1.0; 3], max: [1.0; 3] };
+    let cam = Camera::framing(&b, 0.8);
+    let u = uniforms_for(&cam, b.radius(), 96, 64);
+    let ground = [0.1, 0.2, 0.3];
+    // The opaque ground through either entry point is the same picture.
+    let opaque = render(&data, &u, 96, 64, ground);
+    assert!(opaque.rgba == render_with(&data, &u, (96, 64), ground, SUPERSAMPLE, false).rgba);
+    assert!(opaque.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
+    let clear = render_with(&data, &u, (96, 64), ground, 3, true);
+    let px = |x: usize, y: usize| clear.rgba.as_chunks::<4>().0[y * 96 + x];
+    assert_eq!(px(0, 0), [0, 0, 0, 0], "a corner is clear");
+    let centre = px(48, 32);
+    assert_eq!(centre[3], 255, "the model is opaque");
+    // An edge pixel is partly covered, and its color is the model's, not mixed with the ground.
+    let edge = clear.rgba.as_chunks::<4>().0.iter().find(|p| p[3] > 0 && p[3] < 255);
+    let edge = edge.expect("no partly covered pixel at the edge");
+    assert!(edge[0] > edge[2], "the edge took the ground's blue: {edge:?}");
+}

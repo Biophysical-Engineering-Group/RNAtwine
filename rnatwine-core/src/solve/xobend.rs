@@ -26,13 +26,15 @@ pub const N_PAIRS: usize = 2 * LEV + 1;
 /// 36 crossover records in the deposits 7PTL, 7PTK, 7PTQ and 7PTS, read on C1' atoms; the
 /// drawings read 0 at every record.
 pub const XO_BEND_REST_DEG: f64 = -8.4;
-/// Crossover bend stiffness in the final stage, per rad^2.
-pub const XO_BEND_K: f64 = 1000.0;
-/// Offset on every propeller rest in the final stage, degrees: the
-/// deposits cross on average this much more than the drawing at their crossovers.
-pub const XO_PROPELLER_OFFSET_DEG: f64 = 16.0;
-/// `propeller_scale` in the final stage.
-pub const XO_PROPELLER_SCALE: f64 = 1.5;
+/// Crossover bend stiffness in the final stage, pN nm/rad^2: kT over the variance of the 88
+/// crossover-bend records in 7PTL, 7PTK, 7PTQ, 7PTS and 7QDU (SD 10.8 degrees), a lower bound.
+pub const XO_BEND_K: f64 = 121.3;
+/// Offset on every propeller rest in the final stage, degrees: the mean departure from the
+/// drawing of the 32 propeller records in the same five deposits.
+pub const XO_PROPELLER_OFFSET_DEG: f64 = 12.2;
+/// `propeller_scale` in the final stage: `K_PROPELLER` times this is 23 pN nm/rad^2, kT over
+/// the variance of those 32 records (SD 24.7 degrees), a lower bound.
+pub const XO_PROPELLER_SCALE: f64 = 0.0927;
 /// Unpaired nucleotides allowed between the two paired ends of a crossover step.
 pub const MAX_SPACER: usize = 2;
 /// Records on the same pair of runs within this many pairs of each other are one crossover.

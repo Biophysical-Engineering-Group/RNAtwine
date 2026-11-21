@@ -40,6 +40,7 @@ mod blocks_card;
 pub mod capture;
 mod compare;
 mod nt_card;
+pub mod render_mode;
 mod runs;
 pub mod shots;
 
@@ -4290,52 +4291,44 @@ impl RnatwineApp {
     }
 
     /// Write the view as a PNG at `path`, lit for the palette `pal`: its size and how it was
-    /// drawn. The GPU draws it as the view does; the CPU rasteriser stands in if that fails.
+    /// drawn. The GPU draws it as the view does; the CPU rasteriser stands in if that fails
+    /// ([`crate::image_export::draw`], which the render mode draws with too).
     fn export_image(
         &mut self,
         path: &std::path::Path,
         pal: &theme::Palette,
     ) -> anyhow::Result<(u32, u32, &'static str)> {
-        use crate::image_export::{downsample, sizes, ImageGpu};
+        use crate::image_export::{draw, sizes, Drawer, ImageGpu, Request};
         let l = self.loaded.as_ref().ok_or_else(|| anyhow::anyhow!("no design on screen"))?;
         let max_side =
             self.gpu.as_ref().map_or(8192, |g| g.device.limits().max_texture_dimension_2d);
         let (vw, vh) = (self.view_rect.width(), self.view_rect.height());
         let ((w, h), ss) = sizes(vw, vh, self.image_scale, max_side);
-        let dark = std::ptr::eq(pal, theme::for_dark(true));
-        let uniforms = |pw: u32, ph: u32| {
-            self.view_light.apply(
-                Uniforms::new(
-                    &self.camera.view(),
-                    &self.camera.projection(w as f32 / h as f32, l.scene.bounds.radius()),
-                    pw as f32,
-                    ph as f32,
-                ),
-                dark,
-            )
-        };
         // The ground as the window shows it: the target, like the window's surface, stores
         // the values it is given, so the clear is the panel's color, not its linear value.
-        let [r, gr, b, _] = pal.window.to_normalized_gamma_f32();
-        let g = [r, gr, b];
-        let alpha = if self.image_transparent { 0.0 } else { 1.0 };
-        let clear = [f64::from(g[0]), f64::from(g[1]), f64::from(g[2]), alpha];
-        let drawn = self.gpu.as_ref().map(|rs| {
-            let gpu = self.image_gpu.get_or_insert_with(|| ImageGpu::new(&rs.device));
-            let u = uniforms(w * ss, h * ss);
-            gpu.render(&rs.device, &rs.queue, &self.draw, &u, clear, (w * ss, h * ss))
-        });
-        let (rgba, how) = match drawn {
-            Some(Ok(big)) => (downsample(&big, w, h, ss), ""),
-            _ => {
-                // The CPU stands in: spheres and tubes as the view draws them, the twine as
-                // plain tubes, on the view's ground.
-                let img = crate::raster::render(&self.draw, &uniforms(w, h), w, h, g);
-                (img.rgba, ", drawn on the CPU")
-            }
+        let [r, g, b, _] = pal.window.to_normalized_gamma_f32();
+        let request = Request {
+            data: &self.draw,
+            camera: &self.camera,
+            scene_radius: l.scene.bounds.radius(),
+            light: &self.view_light,
+            dark: std::ptr::eq(pal, theme::for_dark(true)),
+            ground: [r, g, b],
+            transparent: self.image_transparent,
+            size: (w, h),
+            supersample: ss,
         };
+        let gpu = match (&self.gpu, &mut self.image_gpu) {
+            (Some(rs), image) => Some((
+                &rs.device,
+                &rs.queue,
+                image.get_or_insert_with(|| ImageGpu::new(&rs.device)),
+            )),
+            (None, _) => None,
+        };
+        let (rgba, drawer, _) = draw(&request, gpu);
         crate::offscreen::write_png(path, &rgba, w, h)?;
-        Ok((w, h, how))
+        Ok((w, h, if drawer == Drawer::Cpu { ", drawn on the CPU" } else { "" }))
     }
 
     /// The twine model of what is on screen, as a mesh another renderer can open.

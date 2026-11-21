@@ -365,7 +365,7 @@ fn the_adopted_values_are_the_ones_the_config_file_names() {
     // Independent of `Flags::adopted()`: these are the literals in
     // configs/adopted.toml.
     let a = Flags::adopted();
-    assert_eq!(get(&a, "curl_scale"), Some(Value::Float(0.05)));
+    assert_eq!(get(&a, "curl_scale"), Some(Value::Float(0.0159)));
     assert_eq!(get(&a, "propeller_scale"), Some(Value::Float(0.15)));
     assert_eq!(get(&a, "k_diagonal_bend"), Some(Value::OptFloat(Some(8065.0))));
     assert_eq!(get(&a, "k_stack_scale"), Some(Value::Float(4.0)));

@@ -453,7 +453,7 @@ the app picks on the CPU against the nucleotides, within the tube's radius of it
 
 **Turntable** (Camera) turns the view slowly about the vertical, at the speed set there.
 
-**The image.** Export writes the 3D view as a PNG (`image_export.rs`): what is drawn, in its colors and from its camera, at one, two or four times the view's size in points (the pixel sizes are on the buttons), on the view's ground or a transparent one. It goes through the renderer the view uses, on the app's own GPU, into an offscreen target that stores the shaders' colors as the window's surface does (`Rgba8Unorm`, not an sRGB format, so the image has the screen's colors rather than paler ones), drawn `SUPERSAMPLE` (2) times finer along each side and filtered down in linear light, weighted by coverage, so edges are smooth and a transparent ground does not darken them. An image wider than the GPU's largest texture is shrunk to it, and one too large to draw finer is drawn at its size (`image_export::sizes`). If the GPU path fails, the CPU rasteriser (`raster.rs`) stands in, the twine as plain tubes, and the status says so.
+**The image.** Export writes the 3D view as a PNG (`image_export.rs`): what is drawn, in its colors and from its camera, at one, two or four times the view's size in points (the pixel sizes are on the buttons), on the view's ground or a transparent one. It goes through the renderer the view uses, on the app's own GPU, into an offscreen target that stores the shaders' colors as the window's surface does (`Rgba8Unorm`, not an sRGB format, so the image has the screen's colors rather than paler ones), drawn `SUPERSAMPLE` (2) times finer along each side and filtered down in linear light, weighted by coverage, so edges are smooth and a transparent ground does not darken them. An image wider than the GPU's largest texture is shrunk to it, and one too large to draw finer is drawn at its size (`image_export::sizes`). If the GPU path fails, the CPU rasteriser (`raster.rs`) stands in, the twine as plain tubes, on a transparent ground when one is asked for, and the status says so. The render mode draws through the same function (`image_export::draw`).
 
 **The twine model.** Export writes what is on screen as a `.glb` mesh (`twine_mesh.rs`) for
 ChimeraX, Blender and other renderers: each ply a core tube with seven fibres wound on it, or
@@ -665,6 +665,93 @@ caption) are the scripts in use.
 `cargo run --release -p rnatwine-app --example capture_shots -- <script> <out> [--only a,b]
 [--no-pictures]` drives the same runner through the CPU harness: every state is reached and
 checked as in the app, and the pictures are the raster's, which say nothing about the GPU's.
+
+### Render mode
+
+`RNAtwine --render <script.toml> <out dir> [--only a,b] [--cpu]` (from the bundle,
+`bin/RNAtwine.app/Contents/MacOS/RNAtwine --render ...`) draws the 3D view alone, for figures
+and web pages: no rail, panels, loop handles, loop labels or caption over it
+(`app/render_mode.rs`). No window is opened. The app runs headless, as the CPU harness runs it
+(`app/shots.rs`), and capture mode's runner puts each image's state on it: the same changes in
+the same order, the same wait until nothing is computing, and the same checks, each miss logged
+as a problem. The view is then drawn by `image_export::draw`, the function Export image draws
+with: the same drawing, colors, lighting and camera, through the same wgpu pipelines, drawn
+`supersample` times finer and filtered down in linear light.
+
+**GPU and CPU.** The GPU device is made without a surface (`offscreen::Headless`: a
+high-performance adapter of the primary backends, Metal on a Mac, asked for with no compatible
+surface), so the GPU path needs no window, no display and no focus. With no adapter (a
+headless server, a sandbox, CI) or with `--cpu`, the CPU rasteriser (`raster.rs`) draws
+instead: spheres and tubes as the view draws them, but the twine as plain tubes (the rope's
+plies and fibres are the GPU's shader) and edges averaged in gamma rather than linear light.
+Its pictures are previews of the GPU's. The log's first line and the manifest's `renderer`
+say which drew and why; each image records `gpu` or `cpu`, and an image the GPU failed to
+draw is drawn on the CPU with that failure as a problem.
+
+Each image is `<out>/<name>.png` (RGBA, tagged sRGB). `manifest.json` records the script, the
+renderer and, per image, its name, file, pixels, design, run, setup, relax, view, geometry,
+colour, theme, camera with its `fit`, background, reference, renderer, supersampling, the loop
+handles painted, the run on screen (`run`: its number, energy, termination, hard clashes,
+loops formed, and the app's status line), seconds, and its problems. The numbers are the
+app's: a design is relaxed under the adopted flags and any setup's changes, as Relax relaxes
+it, and a run file is opened as Open opens one, restored under the flags it recorded and
+scored by this version's model. A run saved by an earlier version can therefore score
+another energy; the status line then gives both (`E scored ... under this version (saved
+...)`). `render.log` records what was done, each run's
+four numbers, each comparison and each image's size and drawer. The exit status is 0 when every
+image was drawn as asked, 1 when one had a problem (the rest are still drawn), and 2 on an
+error before any drawing, such as an invalid script. `--only` keeps the images named; a name
+without its theme keeps both. As in a capture, an image naming the same `design`, `setup`,
+`run` and `relax` as the one before keeps its session, so a light and dark pair relaxes once,
+and the preferences are read but not written.
+
+The script is TOML (`app/render_mode/script.rs`), read strictly with the capture script's
+readers: an unknown key or a value out of range is an error naming the image. `library` and
+`[paths]` are as in a capture script. Each `[[image]]` takes:
+
+| Key | Value |
+|---|---|
+| `name` | the file name without `.png`; letters, digits, `-`, `_`, `.`; unique |
+| `theme` | `light` or `dark` (default `dark`): the model's colors and lighting are the theme's, as on screen |
+| `themes` | a list of themes: one image each, named `<name>-<theme>` |
+| `design` | a library design by name, or the path of a `.dat` |
+| `setup` | one of the design's saved setups, by name |
+| `run` | a run file (`.rtrun`) to open |
+| `relax` | relax as set up before the picture |
+| `view` | `coarse` (default), `twine` (rope), `tube` (plain tubes) or `atom` |
+| `geometry` | `relaxed` (default) or `drawn`, the Drawn / Relaxed switch |
+| `colour` | `plain`, `displacement` (default), `flexibility`, `strand`, `reference`, `strain`, `bend`, `kl_role` |
+| `camera` | `{ preset, yaw, pitch, roll, zoom, pan, fit }`: a capture's camera, then the framing. `fit` (on by default) moves the camera, its turn kept, until everything drawn (the model, the drawn overlay, the reference) fills the image but for a margin at each side of `0.05` of the side; a number from 0 to 0.45 sets the margin and `false` keeps the app's framing (the bounding sphere in the shorter side). `zoom` is then a factor from that framing, and `pan = [right, down]` moves the model by points of the image, at 2 pixels a point |
+| `lamp` | `{ azimuth, elevation, ambient, rim, edge }`, as the Camera window sets them, for the image's theme |
+| `show` | View options' toggles, a table of `loop_labels`, `base_pairs`, `loop_bonds`, `bkl_bonds`, `crossovers`, `clashes`, `drawn_model` and `dim_rest`, each true or false. `loop_labels` is off unless given; on, the loop handles are painted over the image as the view paints them, at 2 pixels a point, on the CPU. The rest start as the app does: on, but `drawn_model`, which the coarse view draws and the twine view does not |
+| `background` | `transparent` (alpha 0 off the model, partly covered at its edges), `theme` (default: the view's ground) or `#rrggbb` |
+| `size` | `[width, height]` in pixels, 16 to 8192 a side (default `[1600, 1000]`), or a width alone, the height following the framed model's shape (between a quarter and four times the width) |
+| `supersample` | samples along each side of a pixel, 1 to 4 (default 2); on the GPU, cut to keep within the largest texture |
+| `reference` | a structure, density map or run file to compare with: drawn over the model as Compare draws it (a structure's chains as thin rods, a map's surface as small dots), and the distances for `colour = "reference"` |
+| `overlay` | draw the reference over the model (default on) |
+| `timeout_s` | seconds the state may take to settle before the image gives up (900) |
+
+One image from flags:
+
+```text
+RNAtwine --render-one <design.dat | run.rtrun | library design> <out.png>
+    [--library DIR] [--setup NAME] [--relax] [--view V] [--geometry G] [--colour C]
+    [--theme T] [--size WxH | --size W] [--background B | --transparent] [--supersample N]
+    [--camera k=v,...] [--lamp k=v,...] [--show k=v,...] [--reference FILE]
+    [--overlay true|false] [--timeout S] [--cpu]
+```
+
+Each flag is the script key of its name (`--timeout` is `timeout_s`, `--transparent` is
+`background = "transparent"`), read by the same reader, so a value the script would refuse is
+refused here. `--camera`, `--lamp` and `--show` take their table's keys as `k=v` pairs:
+`--camera yaw=30,pitch=-20,fit=0.08`. Relative paths are from the current folder. It writes
+the image and its manifest, `<name>.json`, beside it, and logs to the terminal. For example,
+`RNAtwine --render-one tile.rtrun tile.png --view twine --colour plain --theme light --size
+2400x1600 --transparent`.
+
+On the GPU an image takes about a second once its state is on the app; opening a run file, a
+relax or a comparison takes what it takes in the app. On the CPU a 2400-pixel image of a large
+assembly takes tens of seconds.
 
 ### The Build step
 

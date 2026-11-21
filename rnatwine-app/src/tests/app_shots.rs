@@ -11,12 +11,13 @@ fn two_triangles_sharing_an_edge_paint_each_pixel_once() {
     let white = Texture { size: [1, 1], px: vec![Color32::WHITE], repeat: false };
     let half = Color32::from_rgba_premultiplied(128, 128, 128, 128);
     let v = [(0.0, 0.0), (8.0, 0.0), (8.0, 8.0), (0.0, 8.0)].map(|(x, y)| vertex(x, y, half));
-    let mut c = Canvas { w: 8, h: 8, rgb: vec![[0.0; 3]; 64] };
+    let mut c = Canvas::clear(8, 8);
     c.triangle([&v[0], &v[1], &v[2]], &white, [0, 0, 8, 8], 1.0);
     c.triangle([&v[0], &v[2], &v[3]], &white, [0, 0, 8, 8], 1.0);
-    // A pixel painted twice would be blended twice and come out brighter.
-    for p in &c.rgb {
+    // A pixel painted twice would be blended twice and come out brighter, and more opaque.
+    for p in &c.px {
         assert!((p[0] - 128.0 / 255.0).abs() < 1e-5, "{p:?}");
+        assert!((p[3] - 128.0 / 255.0).abs() < 1e-5, "{p:?}");
     }
 }
 
@@ -24,9 +25,9 @@ fn two_triangles_sharing_an_edge_paint_each_pixel_once() {
 fn a_triangle_stays_inside_its_clip() {
     let white = Texture { size: [1, 1], px: vec![Color32::WHITE], repeat: false };
     let v = [(0.0, 0.0), (8.0, 0.0), (0.0, 8.0)].map(|(x, y)| vertex(x, y, Color32::WHITE));
-    let mut c = Canvas { w: 8, h: 8, rgb: vec![[0.0; 3]; 64] };
+    let mut c = Canvas::clear(8, 8);
     c.triangle([&v[0], &v[1], &v[2]], &white, [2, 2, 4, 4], 1.0);
-    for (i, p) in c.rgb.iter().enumerate() {
+    for (i, p) in c.px.iter().enumerate() {
         let inside = (2..4).contains(&(i % 8)) && (2..4).contains(&(i / 8));
         assert_eq!(p[0] > 0.0, inside, "pixel {i}");
     }

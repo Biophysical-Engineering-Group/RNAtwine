@@ -605,7 +605,8 @@ final crossover stage (`Flags::final_stage`), with three changes:
 - **Crossover bend** (`xo_bend`): one record per helix per crossover with `LEV` = 4 stacked
   pairs on each side. The reading is the angle between the rung-difference axes before and
   after the crossover pair, in the plane toward the partner helix's pair. The term is harmonic,
-  with stiffness `xobend::XO_BEND_K` (1000), about `XO_BEND_REST_DEG` = -8.4 degrees (away from the partner):
+  with stiffness `xobend::XO_BEND_K` (121.3 pN nm/rad², kT over the variance of the 88 records of 7PTL, 7PTK,
+  7PTQ, 7PTS and 7QDU, a lower bound), about `XO_BEND_REST_DEG` = -8.4 degrees (away from the partner):
   the median over the 36 records of 7PTL, 7PTK, 7PTQ and 7PTS read on C1' atoms. The drawings
   read 0. A crossover is a covalent step between paired nucleotides of two stacked runs through
   at most two unpaired nucleotides, and a crossover nearer a run end than `LEV` gets no record.
@@ -618,8 +619,9 @@ final crossover stage (`Flags::final_stage`), with three changes:
   deposits 7PTL, 7PTK, 7PTQ and 7PTS give (their 36 crossovers, a record per helix, on C1'
   atoms) is tapered: the smallest cross product reads 0.114 A-form units (7PTK), against
   `AXIS_COND_HI` = 0.107.
-- **Propeller rests** move 16 degrees off the drawn angle, at `propeller_scale` 1.5. The deposits cross about that much more than
-  the drawing on average, and their per-crossover angles are too scattered to use one by one.
+- **Propeller rests** move 12.2 degrees off the drawn angle, at `propeller_scale` 0.0927 (23 pN nm/rad²): the mean
+  departure of the 32 propeller records of the same five deposits, and kT over their variance (SD 24.7 degrees,
+  a lower bound). Their per-crossover angles are too scattered to use one by one.
 - **The domain-bend drive is off**, because the fold is done.
 
 The terms act once the fold has found its basin: applied from the drawing, the crossover bend

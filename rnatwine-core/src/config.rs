@@ -857,13 +857,13 @@ pub static FLAGS: &[FlagSpec] = &[
         help: "solve::xobend - after the relax, a final crossover stage relaxed from its result",
         note: Some(
             "The final stage turns on the directional crossover bend (xobend::XO_BEND_K), rests \
-             every propeller record 16 degrees off the drawing at propeller_scale 1.5, and \
+             every propeller record 12.2 degrees off the drawing at propeller_scale 0.0927, and \
              turns the domain-bend drive off; the model is otherwise the relax's own, rests drawn. \
              At crossovers the deposits' helices bend away from the helix they cross to, and \
              cross at a larger angle than the drawing's parallel helices; started from the \
              drawing these terms pull young 6HB-C out of its conformer, so they act once the fold \
              has found its basin. Measured on 7PTL, 7PTK, 7PTQ, 7PTS, the 5HT-B three-tile map \
-             and the 6HB-C dimers.",
+             and the 6HB-C dimers; rests and stiffnesses read from five deposits.",
         ),
     },
     FlagSpec {
@@ -872,7 +872,7 @@ pub static FLAGS: &[FlagSpec] = &[
         set: |f, v| v.boolean().map(|x| f.xo_final = x),
         help: "solve::xobend - this relax is the final crossover stage (run by xo_stage)",
         note: Some(
-            "Set by xo_stage on its second relax, with dom_bend off and propeller_scale = 1.5 \
+            "Set by xo_stage on its second relax, with dom_bend off and propeller_scale = 0.0927 \
              (Flags::final_stage). Set those yourself, with xo_stage off, on \
              a relax --start'ed from a relaxed result to run only that stage.",
         ),
@@ -925,12 +925,10 @@ pub static FLAGS: &[FlagSpec] = &[
         set: |f, v| v.float().map(|x| f.curl_scale = x),
         help: "CurlTerm scale",
         note: Some(
-            "The gradient is the energy's own. The adopted 0.05 (units::CURL_SCALE) was tuned \
-             against deposited structures together with k_stack_scale and k_diagonal_bend, and \
-             halved from 0.1 on \
-             a screen against 7PTL, 7PTK and EMD-13592; the legacy value is 0.5. Curl \
-             must still outprice propeller rather than silence it: K_CURL * curl_scale stays \
-             above K_PROPELLER * propeller_scale (70 against 37 adopted).",
+            "The gradient is the energy's own. The adopted 0.0159 (units::CURL_SCALE) puts \
+             K_CURL * curl_scale at 22.3 pN nm/rad^2, kT over the variance of the 46 curl records \
+             in five deposits (a lower bound). It was 0.05, from a screen against 7PTL, 7PTK and \
+             EMD-13592; the legacy value is 0.5.",
         ),
     },
     FlagSpec {
@@ -1729,9 +1727,9 @@ pub const REMOVED_FLAGS: [(&str, Fixed); 92] = [
     ("twist_band", Fixed::Bool(false)),
     ("twist_term", Fixed::Bool(true)),
     ("twist_under_penalty", Fixed::Float(1.0)),
-    ("xo_bend_k", Fixed::Float(1000.0)),
-    ("xo_propeller_offset_deg", Fixed::Float(16.0)),
-    ("xo_propeller_scale", Fixed::Float(1.5)),
+    ("xo_bend_k", Fixed::Float(crate::solve::xobend::XO_BEND_K)),
+    ("xo_propeller_offset_deg", Fixed::Float(crate::solve::xobend::XO_PROPELLER_OFFSET_DEG)),
+    ("xo_propeller_scale", Fixed::Float(crate::solve::xobend::XO_PROPELLER_SCALE)),
 ];
 
 /// The value a removed flag is fixed at, if it was removed.

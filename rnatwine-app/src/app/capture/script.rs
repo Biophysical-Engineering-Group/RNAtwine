@@ -57,7 +57,7 @@ pub const SHOT_KEYS: &[(&str, &str)] = &[
 ];
 
 /// The keys of `camera = { ... }`.
-const CAMERA_KEYS: &[&str] = &["preset", "yaw", "pitch", "roll", "zoom", "pan"];
+pub(in crate::app) const CAMERA_KEYS: &[&str] = &["preset", "yaw", "pitch", "roll", "zoom", "pan"];
 /// The keys of `lamp = { ... }`.
 const LAMP_KEYS: &[&str] = &["azimuth", "elevation", "ambient", "rim", "edge"];
 /// The keys of `[window]`.
@@ -210,6 +210,19 @@ pub struct LampSpec {
     pub edge: Option<f32>,
 }
 
+/// What View options draws besides the model: the loop handles and labels over the view, and
+/// the bonds, markers and fading of the drawing. A shot that gives none keeps the app's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ViewShow {
+    pub loop_labels: bool,
+    pub base_pairs: bool,
+    pub loop_bonds: bool,
+    pub bkl_bonds: bool,
+    pub crossovers: bool,
+    pub clashes: bool,
+    pub dim_rest: bool,
+}
+
 /// The window: its inner size in points and its pixels per point.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WindowSize {
@@ -243,6 +256,8 @@ pub struct Shot {
     /// The geometry a relax started from (the Drawn switch) rather than its result.
     pub drawn: bool,
     pub drawn_model: bool,
+    /// The rest of View options' toggles; `None` keeps the app's.
+    pub show: Option<ViewShow>,
     pub atoms: bool,
     pub colour: Option<ColourMode>,
     pub camera: CameraSpec,
@@ -331,7 +346,7 @@ impl Script {
 }
 
 /// Refuse any key of `t` not in `known`, naming the ones that are.
-fn refuse_unknown(t: &Table, known: &[&str], what: &str) -> Result<()> {
+pub(in crate::app) fn refuse_unknown(t: &Table, known: &[&str], what: &str) -> Result<()> {
     for k in t.keys() {
         ensure!(
             known.contains(&k.as_str()),
@@ -342,11 +357,11 @@ fn refuse_unknown(t: &Table, known: &[&str], what: &str) -> Result<()> {
     Ok(())
 }
 
-fn text_of<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
+pub(in crate::app) fn text_of<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
     v.as_str().with_context(|| format!("'{key}' must be a string"))
 }
 
-fn number_of(v: &Value, key: &str) -> Result<f64> {
+pub(in crate::app) fn number_of(v: &Value, key: &str) -> Result<f64> {
     match v {
         Value::Float(x) => Ok(*x),
         Value::Integer(i) => Ok(*i as f64),
@@ -354,12 +369,12 @@ fn number_of(v: &Value, key: &str) -> Result<f64> {
     }
 }
 
-fn bool_of(v: &Value, key: &str) -> Result<bool> {
+pub(in crate::app) fn bool_of(v: &Value, key: &str) -> Result<bool> {
     v.as_bool().with_context(|| format!("'{key}' must be true or false"))
 }
 
 /// `[paths]`: each a name and a path, `~` and relative paths resolved; no `{name}` inside.
-fn paths_table(t: &Table, base: &Path) -> Result<HashMap<String, PathBuf>> {
+pub(in crate::app) fn paths_table(t: &Table, base: &Path) -> Result<HashMap<String, PathBuf>> {
     let mut out = HashMap::new();
     for (k, v) in t {
         let raw = text_of(v, k)?;
@@ -371,7 +386,11 @@ fn paths_table(t: &Table, base: &Path) -> Result<HashMap<String, PathBuf>> {
 
 /// A path from the script: `{name}` from `[paths]`, then a leading `~` as the home folder, then
 /// relative to the script's folder `base`.
-pub(super) fn expand(raw: &str, vars: &HashMap<String, PathBuf>, base: &Path) -> Result<PathBuf> {
+pub(in crate::app) fn expand(
+    raw: &str,
+    vars: &HashMap<String, PathBuf>,
+    base: &Path,
+) -> Result<PathBuf> {
     let mut s = String::new();
     let mut rest = raw;
     while let Some(i) = rest.find('{') {
@@ -421,7 +440,7 @@ fn window_table(t: &Table) -> Result<WindowSize> {
 }
 
 /// Pick `word` from `choices`, or say what the choices are.
-fn one_of<T: Copy>(word: &str, key: &str, choices: &[(&str, T)]) -> Result<T> {
+pub(in crate::app) fn one_of<T: Copy>(word: &str, key: &str, choices: &[(&str, T)]) -> Result<T> {
     choices.iter().find(|c| c.0 == word).map(|c| c.1).with_context(|| {
         let names: Vec<&str> = choices.iter().map(|c| c.0).collect();
         format!("'{key}' = \"{word}\": expected one of {}", names.join(", "))
@@ -451,10 +470,10 @@ const INSPECT_PAGES: &[(&str, Page)] = &[
     ("runs", Page::Inspect(InspectPage::Runs)),
 ];
 
-const VIEWS: &[(&str, View)] =
+pub(in crate::app) const VIEWS: &[(&str, View)] =
     &[("coarse", View::Coarse), ("twine", View::Twine), ("tube", View::Tube), ("atom", View::Atom)];
 
-const COLOURS: &[(&str, ColourMode)] = &[
+pub(in crate::app) const COLOURS: &[(&str, ColourMode)] = &[
     ("plain", ColourMode::Uniform),
     ("displacement", ColourMode::Displacement),
     ("flexibility", ColourMode::Flexibility),
@@ -473,14 +492,15 @@ const PANELS: &[(&str, Panel)] = &[
     ("quit", Panel::Quit),
 ];
 
-const PRESETS: &[(&str, ViewPreset)] = &[
+pub(in crate::app) const PRESETS: &[(&str, ViewPreset)] = &[
     ("front", ViewPreset::Canonical),
     ("long", ViewPreset::DownLong),
     ("second", ViewPreset::DownSecond),
     ("quarter", ViewPreset::RollQuarter),
 ];
 
-const THEMES: &[(&str, Theme)] = &[("light", Theme::Light), ("dark", Theme::Dark)];
+pub(in crate::app) const THEMES: &[(&str, Theme)] =
+    &[("light", Theme::Light), ("dark", Theme::Dark)];
 
 /// One `[[shot]]`: one shot, or one for each of its `themes`.
 fn shot_table(t: &Table, vars: &HashMap<String, PathBuf>, base: &Path) -> Result<Vec<Shot>> {
@@ -565,6 +585,7 @@ fn shot_table(t: &Table, vars: &HashMap<String, PathBuf>, base: &Path) -> Result
         view: text("view")?.map_or(Ok(View::Coarse), |v| one_of(v, "view", VIEWS))?,
         drawn: text("geometry")?.map_or(Ok(false), |g| one_of(g, "geometry", &geometry))?,
         drawn_model: flag("drawn_model")?,
+        show: None,
         atoms: flag("atoms")?,
         colour: text("colour")?.map(|c| one_of(c, "colour", COLOURS)).transpose()?,
         camera: match get("camera") {
@@ -615,7 +636,7 @@ fn shot_table(t: &Table, vars: &HashMap<String, PathBuf>, base: &Path) -> Result
     }
 }
 
-fn camera_table(t: &Table) -> Result<CameraSpec> {
+pub(in crate::app) fn camera_table(t: &Table) -> Result<CameraSpec> {
     refuse_unknown(t, CAMERA_KEYS, "camera")?;
     let mut c = CameraSpec::default();
     for (k, v) in t {
@@ -639,7 +660,7 @@ fn camera_table(t: &Table) -> Result<CameraSpec> {
     Ok(c)
 }
 
-fn lamp_table(t: &Table) -> Result<LampSpec> {
+pub(in crate::app) fn lamp_table(t: &Table) -> Result<LampSpec> {
     refuse_unknown(t, LAMP_KEYS, "lamp")?;
     let mut l = LampSpec::default();
     for (k, v) in t {

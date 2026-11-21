@@ -101,8 +101,8 @@ impl Group {
                  it. This term is NOT zero at the built geometry, by design."
             }
             Self::BendingCurl => {
-                "Curl must outprice propeller, not silence it. Note the curl term's gradient \
-                 is not conservative — see the curl_scale row."
+                "Curl and the final stage's propeller are set from the deposits' spread. Note \
+                 the curl term's gradient is not conservative — see the curl_scale row."
             }
             Self::Junctions => {
                 "Local corrections at bulges and seams: A:A rungs, and the two rest-length \

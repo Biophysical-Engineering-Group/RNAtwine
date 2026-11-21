@@ -32,7 +32,7 @@ fn the_values_are_the_ones_the_brief_names() {
 
     let f = tuned_flags();
     let g = |n: &str| f.iter().find(|r| r.name == n).expect(n).value;
-    assert!((g("curl_scale") - 0.05).abs() < 1e-9);
+    assert!((g("curl_scale") - 0.0159).abs() < 1e-9);
     assert!((g("propeller_scale") - 0.15).abs() < 1e-9);
     assert!((g("k_diagonal_bend") - 8065.0).abs() < 1e-9);
     assert!((g("k_stack_scale") - 4.0).abs() < 1e-9);

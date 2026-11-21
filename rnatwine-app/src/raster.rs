@@ -199,6 +199,21 @@ pub fn render(
     height: u32,
     background: [f32; 3],
 ) -> Image {
+    render_with(data, uniforms, (width, height), background, SUPERSAMPLE, false)
+}
+
+/// [`render`] with `ss` samples along each side of a pixel, and with `clear` on a transparent
+/// ground: a pixel's alpha is the share of its samples that hit the model and its color the
+/// average of theirs, so an edge is not mixed with `background`.
+#[must_use]
+pub fn render_with(
+    data: &DrawData,
+    uniforms: &Uniforms,
+    (width, height): (u32, u32),
+    background: [f32; 3],
+    ss: u32,
+    clear: bool,
+) -> Image {
     let view = Mat4 { cols: uniforms.view };
     let proj = Mat4 { cols: uniforms.proj };
     let light = [uniforms.light_dir[0], uniforms.light_dir[1], uniforms.light_dir[2]];
@@ -235,9 +250,11 @@ pub fn render(
         })
         .collect();
 
-    let ss = SUPERSAMPLE;
+    let ss = ss.max(1);
     let (sw, sh) = (width * ss, height * ss);
     let mut accum = vec![[0.0f32; 3]; (width * height) as usize];
+    // Samples of each pixel that hit the model: its coverage on a transparent ground.
+    let mut hits = vec![0u32; (width * height) as usize];
 
     // Screen-space tile binning: each instance is binned into the tiles its
     // screen-space bounding box covers, so the per-pixel loop is proportional
@@ -330,11 +347,15 @@ pub fn render(
                 }
             }
 
+            let out = ((py / ss) * width + (px / ss)) as usize;
             let c = match hit {
-                Some(h) => shade(h.base, h.n, h.p, light, params),
+                Some(h) => {
+                    hits[out] += 1;
+                    shade(h.base, h.n, h.p, light, params)
+                }
+                None if clear => continue,
                 None => background,
             };
-            let out = ((py / ss) * width + (px / ss)) as usize;
             let inv = 1.0 / (ss * ss) as f32;
             for k in 0..3 {
                 accum[out][k] += c[k] * inv;
@@ -342,10 +363,17 @@ pub fn render(
         }
     }
 
+    let n = (ss * ss) as f32;
     let mut rgba = Vec::with_capacity((width * height * 4) as usize);
-    for c in &accum {
+    for (c, &k) in accum.iter().zip(&hits) {
+        // On a transparent ground the sum covers the hits alone: rescaled to their average.
+        let (c, a) = match (clear, k) {
+            (false, _) => (*c, 255),
+            (true, 0) => ([0.0; 3], 0),
+            (true, k) => (c.map(|v| v * n / k as f32), (k as f32 / n * 255.0).round() as u8),
+        };
         let s = c.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
-        rgba.extend_from_slice(&[s[0], s[1], s[2], 255]);
+        rgba.extend_from_slice(&[s[0], s[1], s[2], a]);
     }
     Image { width, height, rgba }
 }

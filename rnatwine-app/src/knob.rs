@@ -140,7 +140,8 @@ pub(crate) const BAKELITE_LIT: Color32 = Color32::from_rgb(118, 98, 84);
 pub(crate) const CREAM: Color32 = Color32::from_rgb(0xee, 0xe4, 0xc8);
 
 /// The light's direction on screen (y down): from the upper left.
-pub(crate) const LIGHT: Vec2 = Vec2::new(-0.7071, -0.7071);
+pub(crate) const LIGHT: Vec2 =
+    Vec2::new(-std::f32::consts::FRAC_1_SQRT_2, -std::f32::consts::FRAC_1_SQRT_2);
 
 pub(crate) fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     a.lerp_to_gamma(b, t.clamp(0.0, 1.0))

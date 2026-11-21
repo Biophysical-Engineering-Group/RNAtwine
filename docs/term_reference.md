@@ -1870,8 +1870,9 @@ never on gap.
 ### `propeller.rs`: crossover propeller
 
 Signed relative rotation of two stacks about a crossover shaft, harmonic at the built value;
-pivot and separation untouched. Deliberately soft (`propeller_scale` 0.15 adopted, 0.25 legacy,
-against curl's 0.05 adopted and 0.5 legacy; curl still outprices it, 70 against 37). The
+pivot and separation untouched. Deliberately soft (`propeller_scale` 0.15 adopted for the first relax, 0.25 legacy;
+the final crossover stage uses `xobend::XO_PROPELLER_SCALE`, 0.0927, 23 pN nm/rad²). Curl is 0.0159 adopted
+(22.3 pN nm/rad², from the deposits' spread) and 0.5 legacy. The
 recorded ratio below is at the legacy pairing:
 `K_CURL / (K_PROPELLER * PROPELLER_SCALE_WITH_CURL)` = 1400 / 62 = 22.57, bare curl against
 effective propeller (`CURL_TO_PROPELLER_RATIO`).
