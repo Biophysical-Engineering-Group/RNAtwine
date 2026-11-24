@@ -311,6 +311,29 @@ worker count, so a capped run is bit-identical to an uncapped one
 
 ---
 
+### The relax into a map
+
+`rnatwine relax --map` (`maprelax::relax_into_map`, physics in
+[physics.md](physics.md#relaxing-into-a-map-solvedensityrs-rnatwine-runsrcmaprelaxrs)) is one more
+`relax_observed` of the run's final model with the density term attached, from the run's result,
+whole (a ring solved symmetric is relaxed without the symmetry: a map need not share it), under
+the run's iteration cap. Its schedule is `maprelax::MAP_PRECONDITION`: the adopted one with the
+first build due as soon as |g|_inf is at or below `PRECOND_GRAD_ON_PN` (1 pN), with no
+iteration count before it. The map term lowers the energy by up to millions of pN nm, and at
+that magnitude a double holds too few digits for the decreases a 1e-3 pN gradient stop needs
+along the stiff modes (about `g^2 / k`, 1e-12 pN nm at 1e6 pN/nm): on 6HB-C in EMD-13630 at the
+solvent's weight (`--map-noise solvent`), the adopted schedule ended `abnormal` twice, its line searches failing at |g|_inf
+0.55 and 0.10 pN after about 14,000 iterations, before the build at 20,000. Built early, the
+Newton stop ends it: `converged_newton` in 12,819 iterations (3.9 s). The term's own sums are
+compensated (Neumaier) and start from the start's value, which took the failure from 0.55 to
+0.10 pN; neither change touches a solve without a map.
+
+The density term's overlap part couples every two sites within its cutoff, and declares them
+(with `OVERLAP_SKIN_NM`, the contact margin) in `Term::couplings`, so the coloured Hessian is
+exact (`the_term_couples_each_site_with_itself_alone_and_its_coloured_hessian_is_exact`). On
+6HB-C at 4.9 A the pattern grows to 326 colours and 559,224 entries (309 and 538,137 without the
+map), 1,956 gradient evaluations a build.
+
 ## `rnatwine-core/src/solve/cageramp.rs`
 
 ### Stiffness continuation for far-open loops

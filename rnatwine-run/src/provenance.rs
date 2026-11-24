@@ -272,7 +272,40 @@ pub fn stamp_pdb_file_for(
     stamp_pdb_file_with(path, &pdb_remarks_for(f, case))
 }
 
-fn stamp_pdb_file_with(path: &std::path::Path, remarks: &[String]) -> std::io::Result<()> {
+/// `lines` as `REMARK 250` records, each wrapped to 80 columns.
+#[must_use]
+pub fn remark_records(lines: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for l in lines {
+        for chunk in wrap(l, 69) {
+            out.push(format!("REMARK 250 {chunk}"));
+        }
+    }
+    out
+}
+
+/// Add `lines` to the provenance sidecar beside a `.dat`, each as `# <line>`.
+///
+/// # Errors
+/// Filesystem failures.
+pub fn append_dat_lines(dat_path: &std::path::Path, lines: &[String]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(dat_provenance_path(dat_path))?;
+    for l in lines {
+        writeln!(f, "# {l}")?;
+    }
+    Ok(())
+}
+
+/// Stamp the exported PDB (or mmCIF) at `path` with `remarks`, directly after its title (an
+/// mmCIF takes them as a comment block).
+///
+/// # Errors
+/// Filesystem failures.
+pub fn stamp_pdb_file_with(path: &std::path::Path, remarks: &[String]) -> std::io::Result<()> {
     let text = std::fs::read_to_string(path)?;
     // An mmCIF carries the SAME stamp as a comment block: `REMARK 250` is not legal mmCIF, and
     // a non-adopted run has to say so inside the artefact it produced.

@@ -687,6 +687,109 @@ defect, never exempted. `SOFTCORE_EPS` = 22.3 pN·nm makes a 0.30 nm approach co
 `io::pyfurnace_pk::stiffness_pn_per_nm` is the per-loop constant implied by the annotated free
 energy, `k = 2|E| / d^2`. Loops are restrained at `K_KL_PHYSICAL` instead.
 
+### Relaxing into a map (`solve/density.rs`, `rnatwine-run/src/maprelax.rs`)
+
+`rnatwine relax --map MAP` relaxes a run's result once more, under the run's final model with
+one term added: a cryo-EM map as a potential on the sites. Without `--map` the term's slot
+(`density`, last in `TERM_ORDER`) is empty, so every result is bit-identical to the code before
+it; a test pins the fixture relax's energy and coordinates to cb14c3a's
+(`a_relax_without_a_map_is_bit_identical_to_the_one_before_the_map_term`).
+
+**Placement.** The model is placed in the map by the fit `compare` makes
+(`experiment::place_in_map`, docs/app.md): ICP of the sites into the largest piece above the
+contour enclosing twice the model's molecular volume, from four principal-axis starts, the map's
+mirror image kept when its mean distance is below 0.9 of the original's. The report gives the
+best fit in another orientation and of the other hand beside the one kept. A near-symmetric
+model can be placed end for end: the two-helix test fixture in a map of itself bent was placed
+turned 180° (0.105 nm from the density by shape, 7.2 nm rms from its source nucleotide for
+nucleotide), with the true registration the runner-up at 0.163 nm. The term then pulls
+nucleotides into density that is not theirs, so read the runner-up before the result.
+
+**The hand is the map's.** A map has one hand; the fit by shape chooses one per model, so two
+models of one map can be placed in opposite hands. In EMD-70040 (12 Å) the deposited 9ZCC sits
+as read (ICP of its C1′ atoms: 0.240 nm as read, 0.643 nm mirrored), as does the loop-4 dimer
+(7.87 Å as read, 8.63 Å mirrored), but the clasp dimer fitted the mirror image better (5.50 Å
+against 7.04 Å as read): at this resolution the shape of a dimer's arrangement can fit the wrong
+hand. Relaxed into each hand (residual weight), the clasp dimer fits the deposit's hand better:
+correlation 0.754 against 0.623, and 0.730 against 0.594 with half map 2, which the relax into
+half map 1 never read. `--map-hand as-read` or `mirror` sets the hand, and models compared in one
+map should take the hand its deposited model sits in.
+
+**The energy is a likelihood.** Read the map `y` as `c + s rho + noise`: `rho(r) = sum_i g(r - x_i)`
+the model's density, one normalised Gaussian `g` of standard deviation `sigma` per nucleotide;
+`s` one nucleotide's density in map units times nm^3; `c` the solvent level; the noise Gaussian
+of standard deviation `sigma_n`, with `V / d^3` independent measurements in a volume `V` at
+resolution `d`. Weighting each voxel's square by `(V / d^3) / (V / Delta) = Delta / d^3`
+(`Delta` the voxel volume) turns the voxel sum into `1/d^3` times an integral, so `V` cancels:
+
+```
+-ln L = (1 / (2 sigma_n^2 d^3)) integral (y - c - s rho)^2 dV
+      = const - (s / (sigma_n^2 d^3)) sum_i y~(x_i) + (s^2 / (sigma_n^2 d^3)) sum_{i<j} G2(r_ij)
+```
+
+with `y~ = (y - c)` blurred by `g` (the map less its solvent level, as one nucleotide at the map's
+resolution sees it) and `G2 = g * g`, the overlap of two sites' Gaussians,
+`(4 pi sigma^2)^-3/2 exp(-r^2 / (4 sigma^2))`. Times kT this is the term, in pN nm like the rest
+of the energy:
+
+```
+E = -w sum_i y~(A x_i + b) + kappa sum_{i<j} exp(-r_ij^2 / (4 sigma^2)),
+w = kT s / (sigma_n^2 d^3),   kappa = w s (4 pi sigma^2)^-3/2
+```
+
+`A x + b` is the placement. Every ingredient is measured; none is set by hand:
+
+| quantity | how it is measured |
+|---|---|
+| `d` | the map's stated resolution: the EMDB header beside the map (`emd-N.xml`), a header label, or `--map-resolution` |
+| `sigma` | `sigma_res` (+) `sigma_nt`: `sigma_res = d / (pi sqrt 2)`, the Gaussian whose transform falls to 1/e at spatial frequency `1/d` (ChimeraX `molmap`'s convention), and `sigma_nt` = 0.199 nm, one nucleotide's mass spread about its centre along one axis, from the residue library (A, C, G, U heavy atoms, mass-weighted, rms over the four; `maprelax::nucleotide_extent`) |
+| `c`, `sigma_n` | `c` the median of the solvent: every voxel farther than the model's reach from every placed site, a mask's exact zeros left out. The reach is the farthest atom of a nucleotide from its centre (0.559 nm, the same library) plus `d`. `sigma_n` the standard deviation of what the placed model leaves of the map within its reach (the default; below), or with `--map-noise solvent` the solvent's scaled median absolute deviation (`1.4826 MAD`) |
+| `s` | least squares of the model's density against the map at the placed start: `s = sum_i y~(x_i) / sum_{i,j} G2(r_ij)` |
+
+`--map-weight-scale` multiplies `w` and `kappa` together, only to show how a result depends on
+them.
+
+**The self-overlap part is needed.** Dropping it, the map part alone rewards every site for
+sitting in the densest voxel. At the derived weight 6HB-C in EMD-13630 then piled into the
+density: 358 hard clashes, one loop unformed, and the share of the density within 1 nm of the
+model fell from 88% to 73%. With it: no hard clash, every loop formed, 96%.
+
+**What the derivation leaves out.** (1) The count of independent measurements is `V / d^3`; a
+band limit at `1/d` counted in Fourier coefficients gives `(4 pi / 3) V / d^3`, which would scale
+`w` and `kappa` by 4.19. (2) The noise is taken as white and the same everywhere. It is not:
+read from the deposited half maps (`(h1 - h2) / 2` passed through the map's own transfer function,
+the shell-by-shell regression of the map on the half maps' mean), the noise within the model's
+reach is 0.0107, 0.068 and 0.070 in EMD-13630, EMD-13592 and EMD-70040, against 0.0037, 0.025 and
+0.046 more than 10 nm away, and against the solvent estimate the term uses, 0.0126, 0.035 and
+0.062 (a median absolute deviation over the whole solvent, which a mean that drifts with distance
+from the particle widens). A weight from the half maps' noise at the molecule would be 1.4, 0.26
+and 0.79 times the solvent's. (3) Model error
+(one Gaussian per nucleotide against its real density, and the coarse model's own) is not in
+`sigma_n`; it would lower the weight. (1) would raise it 4.19 times, (2) moves it either way, (3)
+lowers it by an amount nothing here measures: which is why every validation case is also run at
+0.1x and 10x the derived weight.
+
+**The residual instead of the solvent (`--map-noise`, residual by default).** The report also
+measures what the placed model leaves of the map within its reach at the start, the standard
+deviation of `y - c - s rho` over those voxels: noise and model error together, the variance a
+Gaussian likelihood would estimate from its own fit, and so the noise (3) above asks for. The
+weight is read from it by default (`(sigma_n / sigma_residual)^2` times the solvent weight); it is
+measured, not set, and lower wherever the model misses the map. `--map-noise solvent` reads it
+from the solvent's noise alone. On the three validation maps (EMD-13630, EMD-13592, EMD-70040)
+the solvent's weight turned 6 to 98 of 259 to 518 stacked steps left-handed at 1x and 69 to 174
+at 10x, opened kissing loops in four of those ten relaxes and ended three abnormally. The
+residual's, in 14 relaxes (both hands of EMD-70040 and half maps included), turned no step,
+kept every loop and converged every time, at 15 to 108 kT of elastic energy.
+
+**Numerics.** `y~` is computed on a crop of the map (the placed model's box plus its reach plus
+`maprelax::CROP_MARGIN_NM`, 2 nm), blurred one axis at a time (`density::gaussian_blur`, cut at
+`KERNEL_SIGMAS` = 4 and renormalised) and interpolated by a cubic B-spline (exact at the grid
+points, C2 everywhere, zero three grid steps beyond the crop), so Newton steps on it are stable.
+The overlap part is switched to 0 between 4 and 5 standard deviations of `G2`
+(`OVERLAP_ON_SD`, `OVERLAP_OFF_SD`) by a C2 quintic. The term reads 0 at the run's result, so the
+report's map term is its change. Its pairs enter the Hessian's pattern ([numerics.md](numerics.md)).
+How the relax into a map is solved is in [numerics.md](numerics.md#the-relax-into-a-map).
+
 ---
 
 ## Reproduced upstream reader behavior (`rnatwine-core/src/io/top.rs`)

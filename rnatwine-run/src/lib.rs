@@ -24,6 +24,7 @@ pub mod kl_close;
 pub mod klbreak;
 pub mod knobs;
 pub mod loader;
+pub mod maprelax;
 pub mod math;
 pub mod open;
 pub mod params;

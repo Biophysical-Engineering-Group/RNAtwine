@@ -1,6 +1,6 @@
 ---
 name: rnatwine
-description: "Run RNAtwine, the elastic relaxation engine for RNA origami, through its `rnatwine` CLI: relax pyFuRNAce designs and read the result; choose kissing-loop roles and clasp isomers; build and relax dimers, rings, tubes and sheets from assembly configs; import PDB, mmCIF or oxRNA structures as designs; compare models with experimental structures (map coordinates, score, relax from a given start); edit stem and linker lengths; grow dendrimers; run parameter A/B tests; export PDB, mmCIF, oxDNA and pyFuRNAce files. Use when a user wants to model, check or compare an RNA origami structure with RNAtwine."
+description: "Run RNAtwine, the elastic relaxation engine for RNA origami, through its `rnatwine` CLI: relax pyFuRNAce designs and read the result; choose kissing-loop roles and clasp isomers; build and relax dimers, rings, tubes and sheets from assembly configs; import PDB, mmCIF or oxRNA structures as designs; compare models with experimental structures (map coordinates, score, relax from a given start); relax a model into a cryo-EM map; edit stem and linker lengths; grow dendrimers; run parameter A/B tests; export PDB, mmCIF, oxDNA and pyFuRNAce files. Use when a user wants to model, check or compare an RNA origami structure with RNAtwine."
 ---
 
 # Working with RNAtwine
@@ -376,6 +376,46 @@ arrangements by relaxing both in the same model (`--start`) and scoring the resu
 fit itself, superpose C1′ atoms with `skills/rnatwine/scripts/rnatwine_tools.py rmsd model.pdb experiment.cif`
 (same residues in the same order). For a design other than the deposit's (another sequence or
 length), compare by shape rather than residue by residue.
+
+### Relax a model into a cryo-EM map
+
+```bash
+rnatwine relax designs/tile/tile.dat --config tile.toml --map emd_13630.map --map-pdb out/tile_in_map.pdb --map-dat out/tile_in_map.dat
+# cross-check: fit one half map, score the other, which the relax never reads
+rnatwine relax designs/tile/tile.dat --map emd_13630_half_map_1.map --map-check emd_13630_half_map_2.map
+# how much the result depends on the weight
+rnatwine relax designs/tile/tile.dat --map emd_13630.map --map-weight-scale 0.1
+# the map's hand set (the hand its deposited model sits in)
+rnatwine relax designs/tile/tile.dat --map emd_13630.map --map-hand as-read
+```
+
+The relax runs as without `--map` (its report and `--save`/`--write-dat`/`--pdb` are the
+model's own minimum), then relaxes the result again with the map as a term of the energy. The
+map is placed by `compare`'s fit (its mirror image when clearly better); its weight is a
+Gaussian likelihood measured on the map (noise, resolution, the model's density scale), nothing
+set by hand. The resolution comes from an EMDB header `emd-N.xml` beside the map, else
+`--map-resolution A`. Read the `relax into map` block: the placement line (when the best fit in
+another orientation is close to the kept one, the registration may be wrong; a near-symmetric
+design can be placed end for end), then elastic energy before and after, the map term, the four
+result numbers of the fitted structure, `handedness` (stacked steps left-handed where the build
+is right-handed: helix steps the map pulled through), and the map fit before and after.
+
+`--map-dat` and `--map-pdb` are written in the map's frame: open the PDB with the map and it
+lies in the density. When the map's hand is the mirror of the model's, the frame is the map's
+mirror image: run `volume flip #1 axis x` on the map in ChimeraX first (the `MAP FRAME` records
+say so, with the plane). `--map-frame model` writes the model's own frame. The PDB's
+`REMARK 250 MAP` records give the map, resolution and its source, hand, frame, weight, contour
+and the fit; the report's last line gives the C1' atoms' mean distance from the contour as
+written. The app's Inspect > Compare has the same relax (Relax into map) for a run on screen.
+
+The weight reads the noise from what the placed model leaves of the map (noise and model
+error together; `--map-noise residual`, the default). `--map-noise solvent` reads it from the
+solvent alone: a far stronger weight (a site starts thousands of kT deep at 4.9-6.5 A) that
+pulled helix steps left-handed on every validation map. Also run 0.1x and 10x with
+`--map-weight-scale` and report the spread and the `handedness` line. Prefer a half-map cross-check (`--map-check`) to
+claim the fit improved beyond the noise. A map has one hand: when comparing models in one map,
+set `--map-hand as-read` or `mirror` (the hand the deposited model sits in), since each model's
+own fit can choose differently at low resolution.
 
 ### Edit lengths and see the effect
 

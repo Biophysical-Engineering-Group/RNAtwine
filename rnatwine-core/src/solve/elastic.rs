@@ -128,7 +128,8 @@ impl WallBand {
     }
 }
 
-/// The adopted path's ten optional physics terms, in named slots.
+/// The adopted path's optional physics terms, in named slots, and the map term of a relax into
+/// a map.
 /// Point steric repulsion is intentionally absent — `ContactTerm` does not
 /// implement [`Term`], so it cannot be attached here.
 #[derive(Debug, Clone, Default)]
@@ -185,12 +186,17 @@ pub struct OptionalTerms {
     /// The one steric rule over every pair the report's clash finder counts
     /// ([`crate::solve::steric`]); zero at and beyond its onset.
     pub contact: Option<Box<dyn Term>>,
+
+    /// A cryo-EM map as a potential on the sites ([`crate::solve::density`]): attached only by
+    /// a relax into a map (`rnatwine relax --map`), never by the model's own build; last in
+    /// [`TERM_ORDER`], so attaching it leaves the other terms' order unchanged.
+    pub density: Option<Box<dyn Term>>,
 }
 
 /// Order [`ElasticModel::energy_gradient`] accumulates the optional terms in.
 /// Load-bearing, not cosmetic: a different order won't reproduce a given
 /// total bit-for-bit. `stretch`/`bend` precede this list; `contact_gap` is last.
-pub const TERM_ORDER: [&str; 12] = [
+pub const TERM_ORDER: [&str; 13] = [
     "propeller",
     "curl",
     "kl_register",
@@ -203,6 +209,7 @@ pub const TERM_ORDER: [&str; 12] = [
     "axis_bend",
     "xo_bend",
     "contact",
+    "density",
 ];
 
 impl OptionalTerms {
@@ -244,6 +251,9 @@ impl OptionalTerms {
             out.push(t as &mut dyn Term);
         }
         if let Some(t) = self.contact.as_mut() {
+            out.push(&mut **t);
+        }
+        if let Some(t) = self.density.as_mut() {
             out.push(&mut **t);
         }
         out

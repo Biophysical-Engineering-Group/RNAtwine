@@ -37,6 +37,9 @@ const FIT_PYRIMIDINE: [&str; 7] = ["N1", "C2", "N3", "C4", "C5", "C6", "C1'"];
 // z along a3. Measured from three oxRNA exports, which agree to 0.002 A; every nucleotide of
 // each export sits on its template to within 0.03 A (the files' own rounding).
 /// A: 22 heavy atoms.
+// Atom positions, A: C4's x of 1.6180 is a coordinate, not the golden ratio clippy (1.100)
+// reads in it.
+#[allow(clippy::approx_constant)]
 const TEMPLATE_A: [(&str, Vec3); 22] = [
     ("N9", [0.2798, -0.1141, -0.3079]),
     ("C8", [0.1425, -1.4647, -0.4781]),

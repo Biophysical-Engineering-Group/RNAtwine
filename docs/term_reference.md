@@ -1584,6 +1584,38 @@ change it: the segmentation would have to stop merging motif stems into plain Wa
 and malformed built regions would have to be fixed upstream. `axis_bend` (adopted) prices the
 same observable.
 
+### `density.rs`: a cryo-EM map (`relax --map` only)
+
+Attached only by a relax into a map (`rnatwine-run`'s `maprelax`), never by the model's build;
+slot `density`, last in `TERM_ORDER`. The derivation of its weights is in
+[physics.md](physics.md#relaxing-into-a-map-solvedensityrs-rnatwine-runsrcmaprelaxrs).
+
+- **Energy.** `E = -w sum_i y~(A x_i + b) + kappa sum_{i<j} f(r_ij)`, less its value at the
+  start (the run's result), so it reads 0 there. `y~` is a `SplineGrid`: the map less its solvent
+  level, blurred to one nucleotide at the map's resolution, on a crop around the placed model.
+  `f(r) = exp(-r^2 / (4 sigma^2))`, the overlap of two sites' Gaussians, whole to
+  `OVERLAP_ON_SD` (4) standard deviations of the pair Gaussian (`sqrt 2 sigma`) and switched to
+  0 by `OVERLAP_OFF_SD` (5) with the quintic `1 - 10x^3 + 15x^4 - 6x^5` in `x` linear in `r^2`.
+  `A x + b` is `compare`'s rigid placement, `A` improper in the map's mirror image (fitted
+  clearly better, or set by `--map-hand mirror`).
+- **Gradient.** Exact: `-w A' grad y~` per site (the spline's own derivative), and
+  `2 kappa f'(r^2) (x_j - x_i)` per pair. C2 throughout: the cubic B-spline is C2, and so is
+  the switch at both ends.
+- **Pattern.** Each site alone (the map part) and every pair in the overlap's Verlet list
+  (cutoff plus `OVERLAP_SKIN_NM`).
+- **Spline.** `SplineGrid::interpolating`: Unser's recursive prefilter (pole `sqrt 3 - 2`,
+  mirror boundaries) along each axis, coefficients stored as `f32` (the interpolant is the one
+  those coefficients define, so the energy and its gradient stay consistent), one mirrored
+  layer beyond each face read back so the spline meets its samples on the faces too, zero
+  beyond: the value is exactly 0 three steps off the grid.
+- **Sums.** Compensated (`Sum`, Neumaier) from the start's value: the sums run to 1e7 pN nm.
+- **Tests.** `tests/solve_density.rs`: the spline meets its samples and a smooth field and its
+  slope between them; the blur keeps the total and gives a point its variance; the gradient is
+  the energy's own (proper and mirrored placements, a site off the grid); the coloured Hessian
+  equals the column-by-column one; the switch is C2. `rnatwine-run`'s `tests/maprelax.rs`: the
+  weight's ingredients measured back from a map made with them; a relax pulled toward the
+  source of a simulated 8 A map; the resolution read from an EMDB header.
+
 ### `elastic.rs`: the elastic model
 
 Vertices, stretch edges, bending triples and the optional terms, with
@@ -1700,6 +1732,8 @@ The slots and why each is needed:
   ball joint otherwise).
 - `bend_balance`: the difference of the two stem angles across a rigid loop; not zero at build
   when the layout is asymmetric.
+- `density` (`density.rs`): a cryo-EM map, attached only by `relax --map` and last in the
+  order, so a model without it sums exactly as before.
 - `contact` (`steric.rs`, P8d, 2026-10-27; replaces `nick_contact`): one steric rule for every
   bead pair the report's clash finder counts (`report::clashes_with`), whatever its class:
   unpaired, paired, across a nick or crossover, within a copy or between copies.

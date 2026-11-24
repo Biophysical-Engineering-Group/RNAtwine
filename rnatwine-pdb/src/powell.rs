@@ -318,6 +318,9 @@ fn bracket<G>(g: &mut G, nfev: &mut usize, blown: &mut bool) -> (f64, f64, f64, 
 where
     G: FnMut(f64, &mut usize, &mut bool) -> f64,
 {
+    // scipy's bracket constant to its six decimals, kept: the exact golden ratio clippy (1.100)
+    // asks for would move the search's iterates and so the exported structures.
+    #[allow(clippy::approx_constant)]
     const GOLD: f64 = 1.618_034;
     const VERYSMALL: f64 = 1e-21;
     const GROW_LIMIT: f64 = 110.0;

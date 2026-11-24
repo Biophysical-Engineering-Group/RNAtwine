@@ -104,6 +104,7 @@ impl RnatwineApp {
         self.status = format!("comparing with run #{id}: {}", e.arm);
         self.exp_ref = Some(RefCompare {
             label: run.label.clone(),
+            path: None,
             run: Some(id),
             design: s.files.name.clone(),
             reference: Arc::new(experiment::Reference::Run(run)),
@@ -133,6 +134,7 @@ impl RnatwineApp {
                             let overlay = !matches!(r, experiment::Reference::Run(_));
                             self.exp_ref = Some(RefCompare {
                                 label: file_label(&path),
+                                path: Some(path.clone()),
                                 run: None,
                                 design: design.clone(),
                                 reference: Arc::new(r),
@@ -155,6 +157,10 @@ impl RnatwineApp {
         }
         let on_screen = self.compared_run();
         let solving = self.job.is_some();
+        // A run relaxed into this map is measured where the relax placed it, not fitted again.
+        let placed = on_screen.and_then(|r| {
+            self.map_placement_for(r, self.exp_ref.as_ref().and_then(|c| c.path.as_deref()))
+        });
         let Some(c) = self.exp_ref.as_mut() else { return };
         // A finished job is stored before another starts, so a result names the run it is of.
         // History ids are never reused, so that key cannot point at another run.
@@ -185,8 +191,13 @@ impl RnatwineApp {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let model = experiment::Model { pos: &pos, seq: &seq, strands: &strands };
-            let r = experiment::compare(&reference, &model, enclose).map_err(|e| format!("{e:#}"));
-            let _ = tx.send(r);
+            let r = match (&*reference, &placed) {
+                (experiment::Reference::Map(m), Some(pl)) => {
+                    experiment::compare_placed(m, &model, enclose, pl)
+                }
+                _ => experiment::compare(&reference, &model, enclose),
+            };
+            let _ = tx.send(r.map_err(|e| format!("{e:#}")));
         });
         c.job = Some(RefJob { run, enclose, rx });
     }
@@ -267,8 +278,15 @@ impl RnatwineApp {
         }
     }
 
-    /// The relaxed run on screen against a structure, a density map or another run.
+    /// The relaxed run on screen against a structure, a density map or another run; against a
+    /// map, Relax into map below it.
     pub(super) fn experiment_panel(&mut self, ui: &mut egui::Ui) {
+        self.reference_panel(ui);
+        self.map_relax_panel(ui);
+    }
+
+    /// The reference and the comparison with it.
+    fn reference_panel(&mut self, ui: &mut egui::Ui) {
         let pal = theme::of(ui);
         theme::section(ui, "Compare");
         ui.label(

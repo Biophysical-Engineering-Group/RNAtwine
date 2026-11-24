@@ -281,6 +281,50 @@ enum Command {
         /// built from the design exactly as without it.
         #[arg(long)]
         start: Option<PathBuf>,
+        /// Then relax the result into this cryo-EM map (MRC / CCP4): placed by the fit
+        /// `compare` makes (the map's mirror image when it fits clearly better), the map
+        /// becomes a term of the energy whose weight a Gaussian likelihood measured on the map
+        /// gives (docs/physics.md). The run's own outputs (`--save`, `--write-dat`, `--pdb`)
+        /// stay the model's minimum; `--map-dat` and `--map-pdb` write the structure fitted, in
+        /// the map's frame (`--map-frame`).
+        #[arg(long, value_name = "MAP")]
+        map: Option<PathBuf>,
+        /// The map's resolution, A, when no EMDB header (`emd-N.xml`) beside the map and no
+        /// header label gives it.
+        #[arg(long, requires = "map", value_name = "A")]
+        map_resolution: Option<f64>,
+        /// Multiply the map term's derived weight by this, only to show how a result depends
+        /// on it.
+        #[arg(long, requires = "map", value_name = "X")]
+        map_weight_scale: Option<f64>,
+        /// Write the structure relaxed into the map as an oxDNA `.dat` (its `.top` beside).
+        #[arg(long, requires = "map")]
+        map_dat: Option<PathBuf>,
+        /// Export the structure relaxed into the map as an atomistic PDB (or mmCIF, by the
+        /// name's extension), its REMARK records saying how it was fitted.
+        #[arg(long, requires = "map")]
+        map_pdb: Option<PathBuf>,
+        /// The frame `--map-dat` and `--map-pdb` are written in: `map` (the default; the
+        /// placement applied, so the structure opens on the map, or on its mirror image made by
+        /// ChimeraX's `volume flip #1 axis x` when the hand is the mirror's) or `model` (the
+        /// model's own frame, as the run's other outputs).
+        #[arg(long, requires = "map", value_name = "FRAME")]
+        map_frame: Option<String>,
+        /// A second map in the first's frame that the relax never reads (the other half map):
+        /// the model's fit to it before and after, in the first map's placement.
+        #[arg(long, requires = "map", value_name = "MAP")]
+        map_check: Option<PathBuf>,
+        /// The noise the map's weight is read from: `residual` (the default; what the placed
+        /// model leaves of the map within its reach, noise and model error together) or
+        /// `solvent` (every voxel beyond the model's reach: noise alone, a stronger weight that
+        /// pulled helix steps left-handed on the 4.9, 6.5 and 12 A maps of the validation).
+        #[arg(long, requires = "map", value_name = "FROM")]
+        map_noise: Option<String>,
+        /// The map's hand: `auto` (the default; the mirror image when it fits clearly better,
+        /// as `compare` chooses), `as-read` or `mirror`. A map has one hand, so models compared
+        /// in one map take the same one (the hand its deposited model sits in, say).
+        #[arg(long, requires = "map", value_name = "HAND")]
+        map_hand: Option<String>,
     },
     /// Relax a chain's or ring's short chain from the drawing and every seed, and leave its
     /// distinct minima in `--short-chains` for the runs of the same design, joins and flags.
@@ -947,6 +991,15 @@ fn main() -> Result<()> {
             pdb,
             source_numbering,
             start,
+            map,
+            map_resolution,
+            map_weight_scale,
+            map_dat,
+            map_pdb,
+            map_check,
+            map_noise,
+            map_hand,
+            map_frame,
         } => {
             // `--kl-template X` is exactly `--set kl_template_source=X`, appended
             // so an explicit `--set` of the same key wins by position.
@@ -954,6 +1007,24 @@ fn main() -> Result<()> {
             if let Some(t) = &kl_template {
                 set.insert(0, format!("kl_template_source={t}"));
             }
+            let noise = rnatwine_run::maprelax::NoiseFrom::parse(
+                map_noise.as_deref().unwrap_or("residual"),
+            )?;
+            let hand =
+                rnatwine_run::experiment::Hand::parse(map_hand.as_deref().unwrap_or("auto"))?;
+            let frame =
+                rnatwine_run::maprelax::MapFrame::parse(map_frame.as_deref().unwrap_or("map"))?;
+            let into_map = map.map(|path| IntoMap {
+                path,
+                resolution_ang: map_resolution,
+                weight_scale: map_weight_scale.unwrap_or(1.0),
+                dat: map_dat,
+                pdb: map_pdb,
+                check: map_check,
+                noise,
+                hand,
+                frame,
+            });
             relax(
                 &design,
                 config.as_deref(),
@@ -966,6 +1037,7 @@ fn main() -> Result<()> {
                 pdb.as_deref(),
                 source_numbering,
                 start.as_deref(),
+                into_map.as_ref(),
             )
         }
         Command::Score { design, coords, config, set, role, bits } => {
@@ -1838,6 +1910,19 @@ fn validate(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// `relax --map`: the map to relax the result into and where to write the structure fitted.
+struct IntoMap {
+    path: PathBuf,
+    resolution_ang: Option<f64>,
+    weight_scale: f64,
+    dat: Option<PathBuf>,
+    pdb: Option<PathBuf>,
+    check: Option<PathBuf>,
+    noise: rnatwine_run::maprelax::NoiseFrom,
+    hand: rnatwine_run::experiment::Hand,
+    frame: rnatwine_run::maprelax::MapFrame,
+}
+
 fn relax(
     design: &Path,
     config: Option<&Path>,
@@ -1850,10 +1935,23 @@ fn relax(
     pdb: Option<&Path>,
     source_numbering: bool,
     start: Option<&Path>,
+    into_map: Option<&IntoMap>,
 ) -> Result<()> {
     if source_numbering && pdb.is_none() {
         bail!("--source-numbering applies to the --pdb export; give --pdb too");
     }
+    // Read the map before the solve, so a map that does not read costs no relax.
+    let map_input = match into_map {
+        Some(m) => Some(rnatwine_run::maprelax::MapInput::read(&m.path, m.resolution_ang)?),
+        None => None,
+    };
+    let check_input = match into_map.and_then(|m| m.check.as_ref().map(|c| (m, c))) {
+        Some((m, c)) => {
+            let r = m.resolution_ang.or(map_input.as_ref().map(|i| i.resolution_ang));
+            Some(rnatwine_run::maprelax::MapInput::read(c, r)?)
+        }
+        None => None,
+    };
     let mut files = design_files(design, config, roles)?;
     let mut flags = load_flags(config, set)?;
     let refs = reference_pair(reference)?;
@@ -2025,6 +2123,54 @@ fn relax(
             println!("    {n}");
         }
         println!("  {}", e.stack_line());
+    }
+    if let (Some(m), Some(input)) = (into_map, &map_input) {
+        relax_into_map(&files, &solved, m, input, check_input.as_ref())?;
+    }
+    Ok(())
+}
+
+/// `relax --map`: relax the run's result into the map and report it beside the run's own.
+fn relax_into_map(
+    files: &DesignFiles,
+    solved: &session::Solved,
+    m: &IntoMap,
+    input: &rnatwine_run::maprelax::MapInput,
+    check: Option<&rnatwine_run::maprelax::MapInput>,
+) -> Result<()> {
+    use rnatwine_run::maprelax;
+    let opts = maprelax::MapOptions {
+        weight_scale: m.weight_scale,
+        noise: m.noise,
+        hand: m.hand,
+        frame: m.frame,
+        hand_set_by: "--map-hand".to_string(),
+    };
+    let ready = maprelax::ready(input, &solved.pos, &opts)?;
+    println!();
+    for l in &ready.lines {
+        println!("{l}");
+    }
+    let mut obs = maprelax::EveryProgress::new(PROGRESS_EVERY_S);
+    let stage = maprelax::relax_into_map(solved.parts(), &ready.mm, &mut obs)?;
+    let done = maprelax::finish(input, &ready, stage, check, &solved.pos, &opts)?;
+    for l in &done.lines {
+        println!("{l}");
+    }
+    if m.dat.is_some() || m.pdb.is_some() {
+        // The fitted structure's own report: its sidecar gives the map stage's termination.
+        let run = session::RunParts { files, report: &done.stage.report, ..solved.parts() };
+        let w = maprelax::write_fitted(
+            run,
+            &done.stage.pos,
+            input.map(),
+            &done.record,
+            m.dat.as_deref(),
+            m.pdb.as_deref(),
+        )?;
+        for l in &w.lines {
+            println!("{l}");
+        }
     }
     Ok(())
 }

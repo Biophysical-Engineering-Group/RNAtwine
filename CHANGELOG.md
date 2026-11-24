@@ -6,6 +6,74 @@ CI and publishes the wheels (`.github/workflows/`).
 
 ## Unreleased
 
+- **Relax into a map in the app, and the fitted structure in the map's frame.**
+  - *Frame.* `--map-dat` and `--map-pdb` now write the structure fitted in the map's frame, the
+    placement applied, so the PDB opens on the map in ChimeraX. When the map's hand is the
+    mirror of the model's, the frame is the map's mirror image, the one ChimeraX's
+    `volume flip #1 axis x` makes (the map reversed along x about the middle of its grid), and
+    the records say so with the plane. The motion is proper, and the PDB's atoms are the model
+    frame's export moved atom for atom (`session::export_pdb_moved`). `--map-frame model` writes
+    the model's frame, as before. The physics is unchanged: the same numbers, a frame line and
+    the C1' atoms' fit added to the block.
+  - *Records.* The PDB's `REMARK 250 MAP` records and the `.dat`'s sidecar: program and
+    version, map file and folder, resolution and its source, hand, frame, weight, contour, the
+    mean site distance before and after (and as written, and of the C1' atoms), elastic energy
+    before and after (`maprelax::MapRecord`).
+  - *App.* Inspect > Compare's **Relax into map** for a density map: resolution (filled in with
+    its source when the map states one), hand, weight scale, noise, an optional check map; on a
+    worker with progress and Cancel. The result is a run of the session, measured where the
+    relax placed it (`experiment::compare_placed`), its block shown in Compare, its fitted
+    `.dat` and PDB written by Export in the map's frame. A run file does not store the map
+    stage, so Save of that run says so and points to Export. Capture scripts take `map_relax`
+    and `map_export`.
+  - *Shared.* The CLI and the app run the same steps (`maprelax::ready`, `relax_into_map` on a
+    run's parts, `finish`, `write_fitted`); a capture-runner test checks the app's files equal
+    the command line's in both hands.
+  - *Tests.* The map frame in both hands, measured on the ChimeraX-flipped map; the records and
+    the sidecar; the two frames writing the same structure; the app against the command line.
+
+- **Relaxation into a cryo-EM map (`rnatwine relax --map`).** Off unless a map is given: without
+  `--map` every result is bit-identical to the commit before (a test pins the fixture relax's
+  energy and coordinates to it).
+  - *Term.* `solve/density.rs` (`DensityTerm`, slot `density`, last in `TERM_ORDER`): minus
+    the log-likelihood of the map given the model's density, in pN nm. A map part,
+    `-w sum_i y~(A x_i + b)`, reads the map less its solvent level, blurred to one nucleotide at
+    the map's resolution and interpolated by a cubic B-spline (C2). A self-overlap part,
+    `kappa sum_{i<j} exp(-r^2 / (4 sigma^2))` switched to 0 by a C2 quintic, keeps the sites from
+    piling into the map's peaks (without it, at the derived weight, 6HB-C in EMD-13630 ended with
+    358 hard clashes). The overlap's pairs enter the Hessian's pattern, so the coloured Hessian is exact.
+  - *Weight.* `w = kT s / (sigma_n^2 d^3)`, `kappa = w s (4 pi sigma^2)^-3/2`, from the map: `d`
+    its resolution (an EMDB header beside the map, a header label, or `--map-resolution`);
+    `sigma_n` and the background the solvent's scaled MAD and median (beyond the model's reach, a
+    mask's zeros left out); `s` the least-squares scale of the model's density at the start;
+    `sigma` the resolution's Gaussian with one nucleotide's spread from the residue library.
+    Nothing is set by hand; `--map-weight-scale` multiplies it to show the dependence.
+    `relax --map` reads `sigma_n` by default from what the placed model leaves of the map within
+    its reach (noise and model error together); `--map-noise solvent` reads it from the solvent
+    alone, a stronger weight that turned helix steps left-handed on all three validation maps
+    (4.9, 6.5 and 12 A), where the residual's turned none.
+    docs/physics.md, "Relaxing into a map".
+  - *Placement.* `compare`'s rigid fit, factored out as `experiment::place_in_map` (`compare`'s
+    numbers unchanged), now also reporting the best fit in another orientation and of the
+    other hand. `experiment::place_in_map_hand` and `--map-hand auto|as-read|mirror` set the
+    map's hand, so models compared in one map take one hand (in EMD-70040 the clasp dimer fitted
+    the mirror image better, the deposited 9ZCC and the loop-4 dimer the map as read).
+  - *Solve.* `maprelax::relax_into_map`: the run's final model with the term, from the run's
+    result, under the adopted schedule with the preconditioner built as soon as |g| is at or
+    below 1 pN (`MAP_PRECONDITION`), since plain L-BFGS cannot reach the gradient stop at energies
+    millions of pN nm below the start. docs/numerics.md, "The relax into a map".
+  - *CLI.* `relax --map MAP [--map-resolution A] [--map-weight-scale X] [--map-dat F]
+    [--map-pdb F] [--map-check MAP] [--map-noise solvent|residual] [--map-hand HAND]`: a
+    `relax into map` block after the run's report (placement and its hand, noise, weight, the
+    start's residual, elastic energy before and after, the map term, termination, clashes, loops,
+    stacked steps left-handed where the build is right-handed, `compare`'s map fit and the
+    correlation before and after, a half map's fit as a cross-check). The run's own outputs stay the model's minimum. docs/app.md, "Relaxing into a
+    map"; the skill.
+  - *Tests.* The term's gradient and coloured Hessian; the spline, blur and switch; the
+    weight's ingredients measured back from a map made with them; a relax pulled toward the
+    source of a simulated 8 A map; the residual weight; a set hand; the EMDB header; the no-map
+    regression.
+
 - **Render mode: the 3D view to PNG from the command line, with no window.**
   - *App.* `RNAtwine --render <script.toml> <out dir> [--only a,b] [--cpu]` draws each image of
     a script, and `RNAtwine --render-one <design.dat | run.rtrun | name> <out.png> [options]`

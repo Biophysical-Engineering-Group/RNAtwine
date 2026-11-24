@@ -15,6 +15,7 @@ pub mod contact;
 pub mod crossover;
 pub mod curl;
 pub mod curvature;
+pub mod density;
 pub mod dombend;
 pub mod gradcheck;
 pub mod graph;

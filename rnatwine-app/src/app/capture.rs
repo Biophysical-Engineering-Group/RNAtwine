@@ -20,7 +20,7 @@ use rnatwine_run::shown::Shown;
 use super::{AtomisticIntent, InspectPage, Representation, RnatwineApp, Step};
 use crate::assemble::{AssembleMode, StartChoice};
 pub use script::Script;
-use script::{Apply, Design, Handle, Page, Panel, Select, Shot, Theme, View};
+use script::{Apply, Design, Handle, MapRelaxSpec, Page, Panel, Select, Shot, Theme, View};
 
 /// Frames in a row with nothing computing before a state counts as settled.
 const QUIET_FRAMES: u32 = 3;
@@ -77,6 +77,10 @@ enum Act {
     Run(PathBuf),
     Relax,
     Reference(PathBuf),
+    /// Relax into map, with the reference map, the form set so.
+    MapRelax(MapRelaxSpec),
+    /// The map run's fitted structures written into this folder.
+    MapExport(PathBuf),
     /// The step, page, drawing, colours and windows.
     Page,
     Edit,
@@ -111,6 +115,8 @@ impl Act {
             Self::Run(p) => format!("open {}", file(p)),
             Self::Relax => "relax".into(),
             Self::Reference(p) => format!("compare with {}", file(p)),
+            Self::MapRelax(_) => "relax into the map".into(),
+            Self::MapExport(p) => format!("write the fitted structures into {}", p.display()),
             Self::Page => "page".into(),
             Self::Edit => "start editing".into(),
             Self::Atoms => "full atoms".into(),
@@ -193,6 +199,9 @@ pub struct Runner {
     held: Option<Held>,
     /// The reference read for the session, so a shot naming it again does not reread it.
     reference: Option<PathBuf>,
+    /// The relax into the reference map made in the session, so a shot naming it again keeps
+    /// its run.
+    map_relaxed: Option<MapRelaxSpec>,
     /// Frames in a row with nothing computing ([`Self::settled`]).
     quiet: u32,
     /// The shot ran past its `timeout_s`: the rest of its changes do not wait.
@@ -276,6 +285,7 @@ impl Runner {
             acts: VecDeque::new(),
             held: None,
             reference: None,
+            map_relaxed: None,
             quiet: 0,
             gave_up: false,
             live: false,
@@ -553,11 +563,19 @@ impl Runner {
                 a.push_back(Act::Relax);
             }
         }
+        let mut new_reference = false;
         if let Some(r) = &s.reference {
             if fresh || self.reference.as_ref() != Some(r) {
                 a.push_back(Act::Reference(r.clone()));
+                new_reference = true;
             }
         }
+        if let Some(m) = &s.map_relax {
+            if fresh || new_reference || self.map_relaxed.as_ref() != Some(m) {
+                a.push_back(Act::MapRelax(m.clone()));
+            }
+        }
+        a.extend(s.map_export.clone().map(Act::MapExport));
         a.push_back(Act::Page);
         a.extend(s.blocks.map(Act::Blocks));
         if s.edit {
@@ -674,6 +692,7 @@ impl Runner {
                 app.flags = rnatwine_core::config::Flags::adopted();
                 app.flag_error = None;
                 (app.exp_ref, app.reference_open, self.reference) = (None, None, None);
+                self.map_relaxed = None;
                 (app.files, app.loaded, app.import_ui) = (None, None, None);
                 app.load_error = None;
                 app.step = Step::Open;
@@ -730,10 +749,31 @@ impl Runner {
                 if p.is_file() {
                     app.read_reference(p.clone());
                     self.reference = Some(p.clone());
+                    self.map_relaxed = None;
                 } else {
                     self.problem(format!("no reference at {}", p.display()));
                 }
             }
+            Act::MapRelax(m) => {
+                // A run relaxed into a map is not relaxed again: its source is.
+                if let Some(src) = app.map_run_on_screen().map(|id| app.maps.runs[&id].source) {
+                    app.show_run(src);
+                }
+                app.set_map_form(m);
+                app.start_map_relax();
+                if app.maps.job.is_none() {
+                    self.problem(format!("the relax into the map did not start: {}", app.status));
+                } else {
+                    self.map_relaxed = Some(m.clone());
+                }
+            }
+            Act::MapExport(dir) => match app.map_export_to(dir) {
+                Ok((dat, pdb)) => {
+                    let line = format!("  writing {} and {}", dat.display(), pdb.display());
+                    self.say(&line);
+                }
+                Err(e) => self.problem(format!("no fitted structures written: {e}")),
+            },
             Act::Page => self.page(&s, app),
             Act::Edit => {
                 if !app.begin_editing() {
@@ -1270,6 +1310,8 @@ impl RnatwineApp {
             (self.adjust.busy(), "editing"),
             (self.reference_open.is_some(), "reading the reference"),
             (self.exp_ref.as_ref().is_some_and(|c| c.job.is_some()), "comparing"),
+            (self.maps.job.is_some(), "relaxing into a map"),
+            (self.maps.busy() && self.maps.job.is_none(), "writing a fitted structure"),
             (self.import_ui.as_ref().is_some_and(crate::import_ui::ImportUi::busy), "importing"),
             (self.json_open.is_some(), "writing a pyFuRNAce design"),
         ];

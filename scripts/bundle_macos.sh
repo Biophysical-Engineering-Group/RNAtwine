@@ -76,6 +76,10 @@ echo "==> $APP_NAME $version -> $app"
 # ---------------------------------------------------------------------------
 # 1. Build
 # ---------------------------------------------------------------------------
+# The commit a relax into a map names in the records it writes (`maprelax::program_line`), read
+# from the checkout when it is one and not given.
+export RNATWINE_COMMIT="${RNATWINE_COMMIT:-$(git -C "$repo_root" rev-parse --short=12 HEAD 2>/dev/null || true)}"
+
 if [ "$do_build" -eq 1 ]; then
   echo "==> cargo build --release -p rnatwine-app -p rnatwine-cli"
   ( cd "$repo_root" && cargo build --release -p rnatwine-app -p rnatwine-cli )

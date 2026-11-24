@@ -43,6 +43,12 @@ pub const SHOT_KEYS: &[(&str, &str)] = &[
     ("select", "a nucleotide index, or \"front\": a paired one near the view's middle"),
     ("window", "view_options, camera, about, settings, or quit (the unsaved-runs dialog)"),
     ("reference", "a structure, density map or run file to compare with"),
+    (
+        "map_relax",
+        "{ resolution, hand, weight_scale, noise, check } or true: Relax into map with the \
+         reference map, as Compare's form sets it",
+    ),
+    ("map_export", "a folder: the fitted .dat and PDB of the run on screen relaxed into a map"),
     ("overlay", "draw the reference over the model (default on, off for a run)"),
     ("edit", "start an editing session (step edit)"),
     ("apply", "an edit at the selection: slide+, slide-, +1bp, -1bp, +1nt or -1nt"),
@@ -265,6 +271,10 @@ pub struct Shot {
     pub select: Option<Select>,
     pub window: Option<Panel>,
     pub reference: Option<PathBuf>,
+    /// Relax the run on screen into the reference map, with these settings.
+    pub map_relax: Option<MapRelaxSpec>,
+    /// Write the fitted structures of the map run on screen into this folder.
+    pub map_export: Option<PathBuf>,
     pub overlay: Option<bool>,
     pub edit: bool,
     pub apply: Option<Apply>,
@@ -277,6 +287,39 @@ pub struct Shot {
     pub open: Option<PathBuf>,
     pub wait_s: f64,
     pub timeout_s: f64,
+}
+
+/// Compare's Relax into map form, as a shot sets it: `None` keeps the form's value (the
+/// resolution the map states, the hand `auto`, weight scale 1, the residual's noise, no check).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MapRelaxSpec {
+    pub resolution: Option<f64>,
+    pub hand: Option<rnatwine_run::experiment::Hand>,
+    pub weight_scale: Option<f64>,
+    pub noise: Option<rnatwine_run::maprelax::NoiseFrom>,
+    pub check: Option<PathBuf>,
+}
+
+/// The keys of `map_relax = { ... }`.
+const MAP_RELAX_KEYS: &[&str] = &["resolution", "hand", "weight_scale", "noise", "check"];
+
+fn map_relax_table(
+    t: &Table,
+    vars: &HashMap<String, PathBuf>,
+    base: &Path,
+) -> Result<MapRelaxSpec> {
+    refuse_unknown(t, MAP_RELAX_KEYS, "map_relax")?;
+    let mut m = MapRelaxSpec::default();
+    for (k, v) in t {
+        match k.as_str() {
+            "resolution" => m.resolution = Some(number_of(v, k)?),
+            "hand" => m.hand = Some(rnatwine_run::experiment::Hand::parse(text_of(v, k)?)?),
+            "weight_scale" => m.weight_scale = Some(number_of(v, k)?),
+            "noise" => m.noise = Some(rnatwine_run::maprelax::NoiseFrom::parse(text_of(v, k)?)?),
+            _ => m.check = Some(expand(text_of(v, k)?, vars, base)?),
+        }
+    }
+    Ok(m)
 }
 
 /// A whole script.
@@ -601,6 +644,15 @@ fn shot_table(t: &Table, vars: &HashMap<String, PathBuf>, base: &Path) -> Result
         select,
         window: text("window")?.map(|w| one_of(w, "window", PANELS)).transpose()?,
         reference: path("reference")?,
+        map_relax: match get("map_relax") {
+            None | Some(Value::Boolean(false)) => None,
+            Some(Value::Boolean(true)) => Some(MapRelaxSpec::default()),
+            Some(Value::Table(m)) => Some(map_relax_table(m, vars, base)?),
+            Some(_) => {
+                bail!("'map_relax' must be true or a table: map_relax = {{ resolution = 6.2 }}")
+            }
+        },
+        map_export: path("map_export")?,
         overlay: get("overlay").map(|v| bool_of(v, "overlay")).transpose()?,
         edit,
         apply,

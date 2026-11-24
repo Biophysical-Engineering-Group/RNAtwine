@@ -5994,6 +5994,43 @@ pub fn export_pdb(
     Ok(summarise_export(&rep, case))
 }
 
+/// [`export_pdb`] of `pos_nm` moved rigidly: the structure placed in the model's frame, as
+/// [`export_pdb`] places it, and every atom then moved to `a x + b` (`a` a proper rotation, `b`
+/// nm). The atoms are the model frame's export moved, atom for atom: the placement's passes
+/// read the frame they run in, so placing the moved sites would build a slightly different
+/// structure.
+///
+/// # Errors
+/// As [`export_pdb`].
+pub fn export_pdb_moved(
+    files: &DesignFiles,
+    case: &RelaxationCase,
+    pos_nm: &Positions,
+    flags: &Flags,
+    motion: (rnatwine_core::linalg::Mat3, rnatwine_core::geom::Vec3),
+    out: impl AsRef<Path>,
+) -> Result<ExportSummary> {
+    let pos_ang = to_angstrom(pos_nm);
+    let (top, txt) = files.texts();
+    let opts = export_options_for(files, case, flags);
+    let mut ps = rnatwine_pdb::place_for_pdb(case, &pos_ang, top.as_deref(), txt.as_deref(), &opts)
+        .with_context(|| format!("exporting {}", out.as_ref().display()))?;
+    let (a, b) = motion;
+    let moved = |x: rnatwine_core::geom::Vec3| {
+        let v = rnatwine_core::linalg::mat_vec(&a, x);
+        [v[0] + 10.0 * b[0], v[1] + 10.0 * b[1], v[2] + 10.0 * b[2]]
+    };
+    for res in ps.placed.values_mut() {
+        for (_, x) in res.iter_mut() {
+            *x = moved(*x);
+        }
+    }
+    for x in &mut ps.pos_ang {
+        *x = moved(*x);
+    }
+    export_pdb_from_placed(files, case, &ps, flags, out)
+}
+
 /// The `TITLE` record's text for a design.
 #[must_use]
 pub fn export_title(files: &DesignFiles) -> String {

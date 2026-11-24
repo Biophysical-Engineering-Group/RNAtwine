@@ -2216,3 +2216,23 @@ fn driver_first_closes_the_clasps_a_stage_at_a_time_under_the_same_energy() {
     let e = solve_blocking(&files, &wrong, None, None, None).err().expect("refused").to_string();
     assert!(e.contains("loop1, loop2"), "{e}");
 }
+
+/// The relax of a design with no map is the relax before the density term existed, bit for bit:
+/// the energy and every coordinate as cb14c3a (d4eb5db) computes them on this fixture.
+#[test]
+fn a_relax_without_a_map_is_bit_identical_to_the_one_before_the_map_term() {
+    let fx = rnatwine_fixture::labelled("session-no-map-regression", "closed");
+    let files = DesignFiles::discover(&fx.dat).expect("fixture discovers");
+    let solved = crate::session::solve_blocking(&files, &Flags::adopted(), None, None, None)
+        .expect("solves")
+        .expect("not canceled");
+    // FNV-1a over the coordinates' bits.
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for v in solved.pos.as_slice() {
+        for b in v.to_bits().to_le_bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    assert_eq!((solved.energy.to_bits(), h), (0x4078_9903_8126_62fe, 0x1162_ce00_f8ee_af1d));
+}

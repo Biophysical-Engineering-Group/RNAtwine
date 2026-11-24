@@ -163,6 +163,8 @@ fn shot(im: &Image) -> Shot {
         select: None,
         window: None,
         reference: im.reference.clone(),
+        map_relax: None,
+        map_export: None,
         overlay: im.reference.as_ref().map(|_| im.overlay),
         edit: false,
         apply: None,

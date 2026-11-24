@@ -985,11 +985,13 @@ fn axes_of(pts: &[Vec3], c: Vec3) -> Mat3 {
 
 /// Rigid fit of `sites` into the points of `kd` (centroid `cc`, axes `uc`): the rotation and
 /// translation taking a site `x` to `r x + t`, and the mean site-to-point distance, nm. The best
-/// of the four starts that lay the sites' principal axes along the points'.
-fn icp(sites: &[Vec3], kd: &Kd, cc: Vec3, uc: &Mat3) -> (Mat3, Vec3, f64) {
+/// of the four starts that lay the sites' principal axes along the points'; and the mean distance
+/// of the best fit the other starts ended in another orientation (a different registration).
+fn icp_starts(sites: &[Vec3], kd: &Kd, cc: Vec3, uc: &Mat3) -> (Mat3, Vec3, f64, f64) {
     let cx = mean(sites);
     let ux = axes_of(sites, cx);
     let mut best: Option<(Mat3, Vec3, f64)> = None;
+    let mut all = Vec::with_capacity(4);
     for f in [[1.0, 1.0, 1.0], [1.0, -1.0, -1.0], [-1.0, 1.0, -1.0], [-1.0, -1.0, 1.0]] {
         let fd = [[f[0], 0.0, 0.0], [0.0, f[1], 0.0], [0.0, 0.0, f[2]]];
         let mut r = matmul(&transpose(uc), &matmul(&fd, &ux));
@@ -1008,11 +1010,21 @@ fn icp(sites: &[Vec3], kd: &Kd, cc: Vec3, uc: &Mat3) -> (Mat3, Vec3, f64) {
         }
         let d = sites.iter().map(|&x| kd.nearest(add(mat_vec(&r, x), t)).1.sqrt()).sum::<f64>()
             / sites.len() as f64;
+        all.push((r, d));
         if best.as_ref().is_none_or(|b| d < b.2) {
             best = Some((r, t, d));
         }
     }
-    best.expect("four starts")
+    let (r, t, d) = best.expect("four starts");
+    // The runner-up: the best fit of a start that ended in another orientation (more than a
+    // tenth of a radian from the best's), so one fit reached twice is not counted.
+    let turned = |q: &Mat3| {
+        let tr: f64 = (0..3).map(|i| (0..3).map(|k| r[i][k] * q[i][k]).sum::<f64>()).sum();
+        ((tr - 1.0) / 2.0).clamp(-1.0, 1.0).acos() > 0.1
+    };
+    let runner_up =
+        all.iter().filter(|(q, _)| turned(q)).map(|(_, d)| *d).fold(f64::INFINITY, f64::min);
+    (r, t, d, runner_up)
 }
 
 /// `pts` thinned evenly to at most `max`.
@@ -1034,29 +1046,79 @@ struct Shape {
     cx: f64,
     per_nt_nm: Vec<f64>,
     covered: f64,
+    /// Mean distance of the best fit in another orientation, of the hand kept, and of the best
+    /// fit of the other hand (infinite when it was not tried), nm.
+    runner_up_nm: f64,
+    other_hand_nm: f64,
+}
+
+/// Which hand of a reference a shape fit takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Hand {
+    /// The mirror image when it fits clearly better ([`MIRROR_MARGIN`]), else as read.
+    #[default]
+    Auto,
+    /// As read.
+    AsRead,
+    /// The mirror image.
+    Mirror,
+}
+
+impl Hand {
+    /// `auto`, `as-read` or `mirror`.
+    ///
+    /// # Errors
+    /// Any other word.
+    pub fn parse(s: &str) -> Result<Self> {
+        match s {
+            "auto" => Ok(Self::Auto),
+            "as-read" => Ok(Self::AsRead),
+            "mirror" => Ok(Self::Mirror),
+            _ => bail!("a hand is auto, as-read or mirror, not {s:?}"),
+        }
+    }
+
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::AsRead => "as-read",
+            Self::Mirror => "mirror",
+        }
+    }
 }
 
 /// Fit `sites` into `cloud` by shape, the mirror image too when `try_mirror`.
 fn fit_shape(sites: &[Vec3], cloud: &[Vec3], try_mirror: bool) -> Shape {
+    fit_shape_hand(sites, cloud, if try_mirror { Hand::Auto } else { Hand::AsRead })
+}
+
+/// Fit `sites` into `cloud` by shape in the hand `hand` takes.
+fn fit_shape_hand(sites: &[Vec3], cloud: &[Vec3], hand: Hand) -> Shape {
     let cloud = thinned(cloud, CLOUD_MAX);
     let cc = mean(&cloud);
     let one = |pts: Vec<Vec3>| {
         let c = mean(&pts);
         let u = axes_of(&pts, c);
         let kd = Kd::new(pts);
-        let (r, t, d) = icp(sites, &kd, c, &u);
-        (kd, r, t, d)
+        let (r, t, d, up) = icp_starts(sites, &kd, c, &u);
+        (kd, r, t, d, up)
     };
-    let (kd, r, t, d) = one(cloud.clone());
-    let (kd, r, t, mirrored) = if try_mirror {
-        let (kdm, rm, tm, dm) = one(mirror_x(&cloud, cc[0]));
-        if dm < MIRROR_MARGIN * d {
-            (kdm, rm, tm, true)
-        } else {
-            (kd, r, t, false)
+    let (kd, r, t, d, up) = one(cloud.clone());
+    let (kd, r, t, mirrored, runner_up_nm, other_hand_nm) = match hand {
+        Hand::Auto => {
+            let (kdm, rm, tm, dm, upm) = one(mirror_x(&cloud, cc[0]));
+            if dm < MIRROR_MARGIN * d {
+                (kdm, rm, tm, true, upm, d)
+            } else {
+                (kd, r, t, false, up, dm)
+            }
         }
-    } else {
-        (kd, r, t, false)
+        Hand::AsRead => (kd, r, t, false, up, f64::INFINITY),
+        Hand::Mirror => {
+            let (kdm, rm, tm, _, upm) = one(mirror_x(&cloud, cc[0]));
+            (kdm, rm, tm, true, upm, d)
+        }
     };
     let fitted: Vec<Vec3> = sites.iter().map(|&x| add(mat_vec(&r, x), t)).collect();
     let per_nt_nm: Vec<f64> = fitted.iter().map(|&p| kd.nearest(p).1.sqrt()).collect();
@@ -1064,7 +1126,7 @@ fn fit_shape(sites: &[Vec3], cloud: &[Vec3], try_mirror: bool) -> Shape {
     let covered = kd.pts.iter().filter(|&&p| model_kd.nearest(p).1 <= COVER_NM * COVER_NM).count()
         as f64
         / kd.pts.len().max(1) as f64;
-    Shape { r, t, mirrored, cx: cc[0], per_nt_nm, covered }
+    Shape { r, t, mirrored, cx: cc[0], per_nt_nm, covered, runner_up_nm, other_hand_nm }
 }
 
 impl Shape {
@@ -1192,6 +1254,20 @@ fn against_chains(
 /// # Errors
 /// When an alignment is too large, or a map holds nothing above its contour.
 pub fn compare(reference: &Reference, model: &Model, enclose: f64) -> Result<Comparison> {
+    compare_hand(reference, model, enclose, Hand::Auto)
+}
+
+/// [`compare`] with a map fitted in the hand `hand` takes (a structure's or run's comparison
+/// does not read it).
+///
+/// # Errors
+/// As [`compare`].
+pub fn compare_hand(
+    reference: &Reference,
+    model: &Model,
+    enclose: f64,
+    hand: Hand,
+) -> Result<Comparison> {
     let n = model.pos.len();
     ensure!(n >= 4, "the model has {n} nucleotides");
     let sites: Vec<Vec3> = model.pos.rows().collect();
@@ -1247,45 +1323,210 @@ pub fn compare(reference: &Reference, model: &Model, enclose: f64) -> Result<Com
                 overlay: trace(&s, f64::INFINITY, |p| add(mat_vec(&r, p), t)),
             })
         }
-        Reference::Map(m) => {
-            let level = m.level_enclosing(enclose * NT_VOLUME_NM3 * n as f64);
-            let (piece, surface) = m.largest_piece(level);
-            ensure!(piece.len() >= 4, "nothing above the contour {}", sig(level));
-            let cloud: Vec<Vec3> =
-                thinned_idx(&piece, CLOUD_MAX).map(|i| m.position_of(i)).collect();
-            let fit = fit_shape(&sites, &cloud, true);
-            let inside = sites
-                .iter()
-                .filter(|&&x| m.value_at_nm(fit.to_reference(x)).is_some_and(|v| v > level))
-                .count() as f64
-                / n as f64;
-            let overlay = Overlay {
-                points: thinned_idx(&surface, OVERLAY_MAX)
-                    .map(|i| f32s(fit.to_model(m.position_of(i))))
-                    .collect(),
-                joined: Vec::new(),
-            };
-            let per: Vec<f32> = fit.per_nt_nm.iter().map(|d| (10.0 * d) as f32).collect();
-            Ok(Comparison {
-                how: How::Map,
-                n_model: n,
-                matched: n,
-                n_reference: piece.len(),
-                of_run: false,
-                rmsd_ang: None,
-                mean_ang: 10.0 * fit.per_nt_nm.iter().sum::<f64>() / n as f64,
-                inside: Some(inside),
-                covered: fit.covered,
-                per_nt_ang: per,
-                mirrored: fit.mirrored,
-                relabel: None,
-                chains: Vec::new(),
-                best_identity: None,
-                level: Some((level, (level - m.mean) / m.sd.max(f64::MIN_POSITIVE))),
-                overlay,
-            })
-        }
+        Reference::Map(m) => Ok(map_comparison(m, &sites, fit_map_hand(m, &sites, enclose, hand)?)),
     }
+}
+
+/// A map's comparison from its fit: each site's distance from the piece fitted into, the share
+/// inside the contour, and the piece's surface in the model's frame.
+fn map_comparison(m: &DensityMap, sites: &[Vec3], f: MapFit) -> Comparison {
+    let MapFit { level, piece, surface, fit } = f;
+    let n = sites.len();
+    let inside = sites
+        .iter()
+        .filter(|&&x| m.value_at_nm(fit.to_reference(x)).is_some_and(|v| v > level))
+        .count() as f64
+        / n as f64;
+    let overlay = Overlay {
+        points: thinned_idx(&surface, OVERLAY_MAX)
+            .map(|i| f32s(fit.to_model(m.position_of(i))))
+            .collect(),
+        joined: Vec::new(),
+    };
+    let per: Vec<f32> = fit.per_nt_nm.iter().map(|d| (10.0 * d) as f32).collect();
+    Comparison {
+        how: How::Map,
+        n_model: n,
+        matched: n,
+        n_reference: piece.len(),
+        of_run: false,
+        rmsd_ang: None,
+        mean_ang: 10.0 * fit.per_nt_nm.iter().sum::<f64>() / n as f64,
+        inside: Some(inside),
+        covered: fit.covered,
+        per_nt_ang: per,
+        mirrored: fit.mirrored,
+        relabel: None,
+        chains: Vec::new(),
+        best_identity: None,
+        level: Some((level, (level - m.mean) / m.sd.max(f64::MIN_POSITIVE))),
+        overlay,
+    }
+}
+
+/// [`compare`] of `model` with the map `m` in a placement given rather than fitted: the
+/// placement a relax into the map kept, so the model is measured where the relax put it. The
+/// contour encloses `enclose` times the model's molecular volume, as [`compare`]'s does.
+///
+/// # Errors
+/// When the model has fewer than four nucleotides or the map holds nothing above the contour.
+pub fn compare_placed(
+    m: &DensityMap,
+    model: &Model,
+    enclose: f64,
+    placement: &MapPlacement,
+) -> Result<Comparison> {
+    let n = model.pos.len();
+    ensure!(n >= 4, "the model has {n} nucleotides");
+    let sites: Vec<Vec3> = model.pos.rows().collect();
+    let level = m.level_enclosing(enclose * NT_VOLUME_NM3 * n as f64);
+    let (piece, surface) = m.largest_piece(level);
+    ensure!(piece.len() >= 4, "nothing above the contour {}", sig(level));
+    let cloud: Vec<Vec3> = thinned_idx(&piece, CLOUD_MAX).map(|i| m.position_of(i)).collect();
+    let fit = shape_at(&sites, &cloud, placement);
+    Ok(map_comparison(m, &sites, MapFit { level, piece, surface, fit }))
+}
+
+/// The shape fit [`place_in_map_hand`] would have made to give `placement`: a mirrored
+/// placement `a x + b` is the mirror about `x = 0` of the proper `r x + t`.
+fn shape_at(sites: &[Vec3], cloud: &[Vec3], placement: &MapPlacement) -> Shape {
+    let (a, b) = (placement.a, placement.b);
+    let (r, t, pts) = if placement.mirrored {
+        ([[-a[0][0], -a[0][1], -a[0][2]], a[1], a[2]], [-b[0], b[1], b[2]], mirror_x(cloud, 0.0))
+    } else {
+        (a, b, cloud.to_vec())
+    };
+    let kd = Kd::new(pts);
+    let fitted: Vec<Vec3> = sites.iter().map(|&x| add(mat_vec(&r, x), t)).collect();
+    let per_nt_nm: Vec<f64> = fitted.iter().map(|&p| kd.nearest(p).1.sqrt()).collect();
+    let model_kd = Kd::new(fitted);
+    let covered = kd.pts.iter().filter(|&&p| model_kd.nearest(p).1 <= COVER_NM * COVER_NM).count()
+        as f64
+        / kd.pts.len().max(1) as f64;
+    Shape {
+        r,
+        t,
+        mirrored: placement.mirrored,
+        cx: 0.0,
+        per_nt_nm,
+        covered,
+        runner_up_nm: f64::NAN,
+        other_hand_nm: f64::NAN,
+    }
+}
+
+/// Points already in the map's frame (nm) against the map at contour `level`, measured as
+/// [`compare`] measures a fit: the mean distance from the nearest voxel of the largest
+/// 6-connected piece above the contour (its voxels thinned evenly to [`CLOUD_MAX`]), nm, and the
+/// share of the points where the map, interpolated, is above the contour.
+///
+/// # Errors
+/// When there are no points or the map holds nothing above the contour.
+pub fn distances_at(m: &DensityMap, level: f64, pts: &[Vec3]) -> Result<(f64, f64)> {
+    ensure!(!pts.is_empty(), "no points to measure");
+    let (piece, _) = m.largest_piece(level);
+    ensure!(piece.len() >= 4, "nothing above the contour {}", sig(level));
+    let kd = Kd::new(thinned_idx(&piece, CLOUD_MAX).map(|i| m.position_of(i)).collect());
+    let mean = pts.iter().map(|&p| kd.nearest(p).1.sqrt()).sum::<f64>() / pts.len() as f64;
+    let inside = pts.iter().filter(|&&p| m.value_at_nm(p).is_some_and(|v| v > level)).count()
+        as f64
+        / pts.len() as f64;
+    Ok((mean, inside))
+}
+
+/// A shape fit into a map: the contour, its largest piece and that piece's surface (grid
+/// indices), and the fit.
+struct MapFit {
+    level: f64,
+    piece: Vec<usize>,
+    surface: Vec<usize>,
+    fit: Shape,
+}
+
+/// `sites` fitted rigidly into `m`'s largest piece above the contour that encloses `enclose`
+/// times their molecular volume, in the hand `hand` takes (`Auto`: the map's mirror image tried
+/// too, kept when clearly better): the fit [`compare`] makes.
+fn fit_map_hand(m: &DensityMap, sites: &[Vec3], enclose: f64, hand: Hand) -> Result<MapFit> {
+    let level = m.level_enclosing(enclose * NT_VOLUME_NM3 * sites.len() as f64);
+    let (piece, surface) = m.largest_piece(level);
+    ensure!(piece.len() >= 4, "nothing above the contour {}", sig(level));
+    let cloud: Vec<Vec3> = thinned_idx(&piece, CLOUD_MAX).map(|i| m.position_of(i)).collect();
+    let fit = fit_shape_hand(sites, &cloud, hand);
+    Ok(MapFit { level, piece, surface, fit })
+}
+
+/// A model's rigid placement in a map, as [`compare`] fits it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MapPlacement {
+    /// A model site `x` lies at `a x + b` in the map, nm: a proper rotation, or an improper
+    /// one when the map's mirror image fitted (`mirrored`).
+    pub a: Mat3,
+    pub b: Vec3,
+    /// The map's hand is the mirror of the model's ([`MIRROR_MARGIN`]).
+    pub mirrored: bool,
+    /// The contour fitted into, map units.
+    pub level: f64,
+    /// Mean distance of a site from the nearest voxel of the piece fitted into, nm.
+    pub mean_nm: f64,
+    /// The same for the best fit in another orientation (of the four principal-axis starts),
+    /// and for the other hand's best fit, nm: near `mean_nm`, the placement is ambiguous (a
+    /// near-symmetric model), and a fit of the wrong registration pulls nucleotides into
+    /// density that is not theirs.
+    pub runner_up_nm: f64,
+    pub other_hand_nm: f64,
+}
+
+/// Place `sites` (nm) in `m` by the fit [`compare`] makes: ICP into the largest piece above the
+/// contour enclosing `enclose` times their molecular volume, from four principal-axis starts,
+/// the mirror image kept when it fits clearly better.
+///
+/// # Errors
+/// When the map holds nothing above the contour.
+pub fn place_in_map(m: &DensityMap, sites: &[Vec3], enclose: f64) -> Result<MapPlacement> {
+    place_in_map_hand(m, sites, enclose, Hand::Auto)
+}
+
+/// [`place_in_map`] in the hand `hand` takes: a map's hand is the map's, so models compared
+/// in one map are placed in one hand (the hand its deposited model sits in, say), not each in
+/// the hand it happens to fit better.
+///
+/// # Errors
+/// As [`place_in_map`].
+pub fn place_in_map_hand(
+    m: &DensityMap,
+    sites: &[Vec3],
+    enclose: f64,
+    hand: Hand,
+) -> Result<MapPlacement> {
+    ensure!(sites.len() >= 4, "the model has {} nucleotides", sites.len());
+    let MapFit { level, fit, .. } = fit_map_hand(m, sites, enclose, hand)?;
+    // `Shape::to_reference`: the mirror of `r x + t` about `x = cx`, or `r x + t`.
+    let (a, b) = if fit.mirrored {
+        let r = fit.r;
+        (
+            [[-r[0][0], -r[0][1], -r[0][2]], r[1], r[2]],
+            [2.0 * fit.cx - fit.t[0], fit.t[1], fit.t[2]],
+        )
+    } else {
+        (fit.r, fit.t)
+    };
+    let mean_nm = fit.per_nt_nm.iter().sum::<f64>() / sites.len() as f64;
+    // An as-read fit does not try the mirror image; its distance is still worth reporting.
+    let other_hand_nm = if hand == Hand::AsRead {
+        let other = fit_map_hand(m, sites, enclose, Hand::Mirror)?.fit;
+        other.per_nt_nm.iter().sum::<f64>() / sites.len() as f64
+    } else {
+        fit.other_hand_nm
+    };
+    Ok(MapPlacement {
+        a,
+        b,
+        mirrored: fit.mirrored,
+        level,
+        mean_nm,
+        runner_up_nm: fit.runner_up_nm,
+        other_hand_nm,
+    })
 }
 
 /// Indices `idx` thinned evenly to at most `max`.

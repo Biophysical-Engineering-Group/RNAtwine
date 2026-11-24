@@ -158,6 +158,7 @@ impl RnatwineApp {
     fn prune_records(&mut self) {
         let live: Vec<usize> = self.history.entries().iter().map(|e| e.id).collect();
         self.runs.records.prune(&live);
+        self.maps.runs.retain(|id, _| live.contains(id));
         if self.runs.case.as_ref().is_some_and(|(id, _)| !live.contains(id)) {
             self.runs.case = None;
         }
@@ -246,6 +247,7 @@ impl RnatwineApp {
         for e in self.history.entries() {
             let on_screen = here == Some(e.id);
             let recorded = self.runs.records.get(e.id).is_some();
+            let in_map = self.maps.runs.contains_key(&e.id);
             ui.horizontal_wrapped(|ui| {
                 let tag = RichText::new(format!("#{}", e.id)).monospace();
                 ui.label(if on_screen { tag.strong() } else { tag });
@@ -282,10 +284,16 @@ impl RnatwineApp {
                 } else {
                     "Write this run to a run file.".to_string()
                 };
+                let not_recorded = if in_map {
+                    "A run file does not store the relax into a map: Export > Structures writes \
+                     its fitted .dat and PDB, in the map's frame."
+                } else {
+                    "No run file was recorded for this run."
+                };
                 if ui
                     .add_enabled(recorded, egui::Button::new("Save..."))
                     .on_hover_text(hint)
-                    .on_disabled_hover_text("No run file was recorded for this run.")
+                    .on_disabled_hover_text(not_recorded)
                     .clicked()
                 {
                     save = Some(e.id);
@@ -293,6 +301,15 @@ impl RnatwineApp {
             });
             ui.horizontal_wrapped(|ui| {
                 ui.add_space(6.0);
+                if in_map {
+                    ui.label(RichText::new(&e.arm).small().color(pal.accent_text));
+                    ui.label(
+                        RichText::new("not stored in a run file: export its structures")
+                            .small()
+                            .color(pal.text_dim),
+                    );
+                    return;
+                }
                 if e.adopted {
                     ui.label(RichText::new("standard parameters").small().color(pal.text_dim));
                 } else {
@@ -385,7 +402,7 @@ impl RnatwineApp {
             .entries()
             .iter()
             .map(|e| e.id)
-            .filter(|id| !self.saved_runs.contains(id))
+            .filter(|id| !self.saved_runs.contains(id) && !self.maps.runs.contains_key(id))
             .collect();
         let (mut written, mut renamed, mut failed) = (Vec::new(), Vec::new(), Vec::new());
         for id in ids {
@@ -519,6 +536,11 @@ impl RnatwineApp {
         };
         let latest = self.is_latest(id);
         theme::section(ui, format!("Structures of run #{id}"));
+        if self.maps.runs.contains_key(&id) {
+            self.map_structures(ui, id);
+            self.export_numbers(ui);
+            return;
+        }
         if !latest {
             self.prepare_exports();
             match &self.runs.case {

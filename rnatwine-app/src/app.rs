@@ -39,6 +39,7 @@ mod adjust;
 mod blocks_card;
 pub mod capture;
 mod compare;
+mod maprelax;
 mod nt_card;
 pub mod render_mode;
 mod runs;
@@ -448,6 +449,9 @@ pub struct RnatwineApp {
     redraw_at: Option<(std::time::Instant, String)>,
     /// The capture script driving the app, when it was started with `--capture`.
     capture: Option<Box<capture::Runner>>,
+    /// Compare's Relax into map: its form, the relax running, and the runs it made
+    /// ([`maprelax`]).
+    maps: maprelax::MapRelaxState,
 }
 
 /// A thermal spread being computed on a worker thread, for the solve `serial`.
@@ -461,6 +465,8 @@ struct FlexJob {
 struct RefCompare {
     /// What it is called: the file's name, or `run #2`.
     label: String,
+    /// The file it was read from; `None` for a run of this session.
+    path: Option<std::path::PathBuf>,
     /// The run of this session it is, by history id.
     run: Option<usize>,
     /// The design it was opened for: another design drops it.
@@ -753,6 +759,7 @@ impl RnatwineApp {
             drawn_under: String::new(),
             redraw_at: None,
             capture: None,
+            maps: maprelax::MapRelaxState::default(),
         }
     }
 
@@ -1131,6 +1138,11 @@ impl RnatwineApp {
     /// A run solved under another model (flags beyond the start's, assembly, junction state,
     /// loop roles) is shown on its own case, restored from its record.
     fn show_run(&mut self, id: usize) {
+        // A run relaxed into a map is drawn on its source's case, kept with it.
+        if self.maps.runs.contains_key(&id) {
+            self.show_map_run(id);
+            return;
+        }
         if !self.shares_latest_case(id) {
             self.show_run_restored(id);
             return;
@@ -1923,6 +1935,7 @@ impl RnatwineApp {
             || self.atomistic_job.is_some()
             || self.drawing.is_some()
             || self.runs.busy()
+            || self.maps.busy()
     }
 
     /// The turntable: a slow turn about the vertical.
@@ -4033,7 +4046,12 @@ impl RnatwineApp {
 
     /// Runs of this session not yet written to a run file.
     fn unsaved(&self) -> usize {
-        self.history.entries().iter().filter(|e| !self.saved_runs.contains(&e.id)).count()
+        // A run relaxed into a map has no run file to save: its structures are its record.
+        self.history
+            .entries()
+            .iter()
+            .filter(|e| !self.saved_runs.contains(&e.id) && !self.maps.runs.contains_key(&e.id))
+            .count()
     }
 
     /// The steps in order: each with its name, whether it can be gone to, and why not. With
@@ -4651,6 +4669,7 @@ impl RnatwineApp {
     /// Save the run on screen to a run file the user names: the save shortcut, from any page.
     fn save_run(&mut self) {
         match self.run_on_screen() {
+            Some(id) if self.maps.runs.contains_key(&id) => self.status = map_run_not_saved(id),
             Some(id) => self.save_run_as(id),
             None if !self.history.is_empty() => {
                 self.status = "No run on screen to save. Export lists this session's runs.".into();
@@ -5145,6 +5164,7 @@ impl eframe::App for RnatwineApp {
         self.poll_adjust();
         self.poll_flex();
         self.poll_reference();
+        self.poll_map_relax();
         self.poll_json_open(root.ctx());
         self.breathe(root.ctx());
         self.turn(root.ctx());
@@ -5342,6 +5362,14 @@ fn knob_hint(gain: f64) -> String {
 }
 
 /// A file's name, for a label.
+/// Why a run relaxed into a map is not saved to a run file, and what writes it instead.
+fn map_run_not_saved(id: usize) -> String {
+    format!(
+        "Run #{id} is not saved: a run file does not store the relax into a map. Export > \
+         Structures writes its fitted .dat and PDB, in the map's frame."
+    )
+}
+
 fn file_label(p: &std::path::Path) -> String {
     p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned())
 }

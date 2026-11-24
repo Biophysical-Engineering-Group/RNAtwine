@@ -127,6 +127,7 @@ rnatwine score my_design.dat --coords out/d.rtrun # energy and measures at coord
 rnatwine map-coords mono.dat --from dimer.dat --chains A,B --out start.dat   # another import, this order
 rnatwine compare my_design.dat --coords out/d.rtrun --reference 7ptq.cif      # C1' RMSD, or fit into a map (.mrc)
 rnatwine compare my_design.dat --coords out/d.rtrun --reference out/e.rtrun   # two runs: RMSD of the nucleotide sites
+rnatwine relax my_design.dat --map emd_1234.map --map-pdb out/d_in_map.pdb   # then relax the result into a cryo-EM map; the PDB lies in the map
 rnatwine report out/d.rtrun                       # re-print a saved run
 rnatwine export-pdb out/d.rtrun out/d.pdb         # export from a run file (or a design)
 rnatwine validate my_design.dat                   # built geometry against covalent limits

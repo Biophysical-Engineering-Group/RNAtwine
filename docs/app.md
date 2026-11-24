@@ -151,7 +151,7 @@ from the drawing, flexibility, and 5′ to 3′. Strain, bend and kissing-loop r
 |---|---|
 | Open | **Library** (the repository's `library/designs/`, found above the executable or working directory), **Folder**, **Open...** (one file of any kind it reads, opened as what it is, with the kinds listed under it; below), the registry picker when `RNATWINE_DESIGNS` is set, and the open folder's designs as cards (size, kissing loops, saved setups), found by typing part of a name. A design that cannot be built says why and does not open |
 | Build | first the design's saved setups as cards, each with what it builds and a badge when it carries settings that are not the adopted ones (`setups::describe`, read from the setup's own config), then what to set up: the tile alone, copies (dimer, ring, chain), a tube or sheet, or blocks from runs. Then the setup: loop roles, copies and topology or the lattice (below). Dendrimer growth is not offered (`rnatwine grow` has it). The design's files and its KL template are folded at the foot. **Relax** is pinned under the page |
-| Inspect | **This run**: metrics and the kissing-loop table; for a lattice the interior score (`analysis::lattice_score`). **Runs**: this session's runs, those not saved marked, with the opt-in comparison. **Compare**: the relaxed model against a structure, a density map or another run (below) |
+| Inspect | **This run**: metrics and the kissing-loop table; for a lattice the interior score (`analysis::lattice_score`). **Runs**: this session's runs, those not saved marked, with the opt-in comparison. **Compare**: the relaxed model against a structure, a density map or another run, and Relax into map for a map (below) |
 | Edit | stem, dovetail and linker length edits, and loop and motif slides, at the selected nucleotide, each relaxed from the shape on screen (below) |
 | Export | for an imported design, **Write pyFuRNAce .json** ([pdb_import.md](pdb_import.md)); **Runs**: every run of the session with its energy, termination and whether it is saved and on screen, each with **View** and **Save...**, and **Save all unsaved...**; **Structures of run #n**, the run on screen: write relaxed `.dat`, **Write relaxed pyFuRNAce .json**, export the full-atom PDB (below); **Export image (.png)** and **Write twine model (.glb)** |
 
@@ -186,6 +186,13 @@ path (`<design>_run<n>.rtrun` offered); **Save all unsaved...** asks for a folde
 unsaved run there under that name, or, when a file of that name is there, beside it as
 `<design>_run<n>_2.rtrun` (the first free `_k`, `open::unused_path`); a file is never replaced
 unasked, and the status names the runs written under another name.
+
+**A run relaxed into a map** is not saved to a run file. The run file has no place for the map
+stage, and a file holding the fitted coordinates as an ordinary run would reopen as one. Its
+Save button is off and says so, Cmd+S says so, **Save all unsaved** leaves it out, and it does
+not count as unsaved when the window closes. Its record is its structures: Export writes the
+fitted `.dat` and the full-atom PDB in the map's frame, with the records the command line
+writes ("Relaxing into a map" below).
 
 **The run on screen and its structures.** Export's structures are always of the run on screen,
 named in the heading; with the drawing on screen there are none to write. The latest run's case
@@ -538,7 +545,26 @@ pale lilac (`build_draw::add_reference`: a structure's C1' trace, a run's strand
 surface voxels as dots; a run's only when asked, since within a nanometre of the model its
 trace hides the colors), and the color mode **vs reference** colors each nucleotide by its
 distance, scaled to the 95th percentile, gray where not compared. The model stays where it is;
-the reference is moved.
+the reference is moved. The same fit places a map for `rnatwine relax --map`
+(`experiment::place_in_map`; "Relaxing into a map" below).
+
+**Relax into map** (`app/maprelax.rs`) sits below the comparison when the reference is a density
+map. It relaxes the run on screen into the map through the pipeline `rnatwine relax --map` runs
+after its solve, so the two give the same coordinates for the same run and settings (a test
+drives it through the capture runner and compares the files with the command line's). The form
+takes the resolution in Å, filled in and labelled with its source when an EMDB header beside
+the map or a header label states one, and required otherwise; the hand (auto, as read, mirror);
+the weight scale (default 1); the noise (residual, the default, or solvent); and an optional
+second map to check against, typically the other half map, which the relax never reads. It
+runs on a worker as Relax does, with the iteration, energy and gradient on the panel and a
+Cancel that keeps nothing. The result becomes a run of the session, labelled `relaxed into
+<map> from run #<n>`, and is put on screen; its report's `relax into map` block (placement,
+weight, energy change, termination, clashes, loops formed, handedness, map fit before and
+after, shape change) is shown under the form. Compare measures a run relaxed into the map open
+where the relax placed it (`experiment::compare_placed`), not by a new fit, so the colors by
+distance are those of the placement the files are written in. A run relaxed into a map is not
+relaxed again; its source is. The run on screen must be the latest run or one whose model is
+restored, as for Export.
 
 **The card** (`nt_card`, data from `inspect::report`) sits at the view's top right. It shows:
 
@@ -647,6 +673,8 @@ and a leading `~`. Each `[[shot]]` takes:
 | `select` | a nucleotide index, or `"front"`: a paired one near the view's middle |
 | `window` | `view_options`, `camera`, `about`, `settings`, or `quit` (the unsaved-runs dialog) |
 | `reference` | a structure, density map or run file to compare with |
+| `map_relax` | `true` or `{ resolution, hand, weight_scale, noise, check }`: Relax into map with the reference map, the form set so (unset keys keep the form's); a map run on screen has its source relaxed |
+| `map_export` | a folder: the map run on screen's fitted `.dat` and PDB, as `<design>_run<n>.fitted.dat` and `.pdb` |
 | `overlay` | draw the reference over the model (default on, off for a run) |
 | `edit` | start an editing session (step `edit`) |
 | `apply` | an edit at the selection: `slide+`, `slide-`, `+1bp`, `-1bp`, `+1nt`, `-1nt` |
@@ -1268,6 +1296,79 @@ reads as one copy with no roles given. The stored report (`Summary`: four metric
 termination) is a record and is read back as stored. A half-present reference pair is
 refused, because a design solved with a borrowed template and reloaded without one would get
 different physics.
+
+### Relaxing into a map (`maprelax.rs`; `rnatwine relax --map`; Compare's Relax into map)
+
+`rnatwine relax <design> [--config ...] --map MAP` runs the relax as without it, prints its
+report and writes its outputs, and then relaxes the result into the map: the run's final model
+with the density term attached ([physics.md](physics.md#relaxing-into-a-map-solvedensityrs-rnatwine-runsrcmaprelaxrs)),
+from the run's result. The app's Inspect > Compare does the same from the run on screen (Relax
+into map, above). The options:
+
+| option | what it does |
+|---|---|
+| `--map MAP` | the map, MRC / CCP4 (as `compare` reads it) |
+| `--map-resolution A` | its resolution, when neither an EMDB header beside the map (`emd-N.xml`, `emd-N-v30.xml`) nor a header label gives it; the run says where it came from |
+| `--map-weight-scale X` | multiplies the derived weight, only to show a result's dependence on it (default 1) |
+| `--map-dat FILE` | the structure fitted, as an oxDNA `.dat` with its `.top` beside |
+| `--map-pdb FILE` | the structure fitted, exported as an atomistic PDB (mmCIF for a `.cif` name) |
+| `--map-frame FRAME` | the frame `--map-dat` and `--map-pdb` are written in: `map` (default) or `model` |
+| `--map-check MAP` | a second map in the first's frame that the relax never reads, typically the other half map: the fit to it before and after, in the first map's placement |
+| `--map-noise FROM` | the noise the weight is read from: `residual` (default), what the placed model leaves of the map within its reach (noise and model error), or `solvent`, every voxel beyond it (noise alone; a stronger weight, which pulled helix steps left-handed on every validation map) |
+| `--map-hand HAND` | the map's hand: `auto` (default; the mirror image when it fits clearly better, as `compare` chooses), `as-read` or `mirror`. A map has one hand, so models compared in one map should take the same one, the hand its deposited model sits in when there is one |
+
+`--save`, `--write-dat` and `--pdb` keep writing the run's own result (the model's minimum), so a
+run file stays what it was. The structure fitted is written only by `--map-dat` and `--map-pdb`
+(in the app, by Export's structures of the map run).
+
+**The frame.** A fitted structure is useful on the map, so it is written in the map's frame by
+default: the placement the report gives applied, so the PDB and the map opened together in
+ChimeraX overlap with no fitting. A map whose hand is the mirror of the model's (`auto` choosing
+the mirror, or `--map-hand mirror`) holds no right-handed model as read, and a mirror image of
+the model would not be the model. The structure is then written in the frame of the map's
+mirror image: the map reversed along x about the plane through the middle of its grid along x,
+origin and step kept, which is the map ChimeraX's `volume flip #1 axis x` makes. Open the map,
+run that command, and the PDB lies in the flipped map. The motion written is always proper.
+The PDB's atoms are the model frame's export moved atom for atom (`session::export_pdb_moved`):
+the exporter's placement passes read the frame they run in, so placing the moved sites would
+build a slightly different structure. `--map-frame model` writes the model's own frame, as
+before; its records then give the placement as a matrix and a translation. A PDB whose
+coordinates do not fit its columns is translated and says so; write `.cif` then.
+
+**The records.** The PDB carries `REMARK 250 MAP ...` records after its title, before the
+parameter set's: the program and version (and the commit, when the build is given
+`RNATWINE_COMMIT`, which `scripts/bundle_macos.sh` sets from the checkout), the map's file and
+folder, the resolution and where it came from, the hand
+and both hands' fits, the frame (for the mirror, the plane and the ChimeraX command), the
+weight with the derived one, its noise and its scale, the contour (to the float the fit used)
+and the multiple of the model's volume it encloses, the mean site distance from the contour
+before and after (`compare`'s fit), as written, and of the PDB's C1' atoms, and the elastic
+energy before and after. The `.dat`'s provenance sidecar takes the same lines. The report ends
+with the frame and, for the PDB, the C1' atoms' mean distance from the contour and the share
+inside it, measured in the map on the file written. That number can be checked without RNAtwine:
+read the map (and flip it along x for the mirror), take the contour the records give and its
+largest 6-connected piece, and measure the PDB's C1' atoms.
+
+The report's `relax into map` block: the placement (the fit `compare` makes, its hand and whether
+`--map-hand` set it, and the best fit in another orientation and of the other hand: near the kept
+one, the registration or the hand is ambiguous), the solvent's noise and background,
+the blur, the derived weight (with the noise it was read from) and the start's depth and curvature
+in the term, the residual the placed model leaves within its reach and the weight a residual noise
+would give, as a fraction of the solvent's; then the stage's result: elastic energy before and
+after (the run's own energy, without the map) and the map term's change split into its map and
+self-overlap parts; termination, iterations, solver; hard clashes and loops formed (the four
+numbers of a result, here of the fitted structure); the stacked steps left-handed where the
+build is right-handed (`handedness`, the run report's count, here of the fitted structure: a
+helix step the map pulled through, the sign of a weight too strong for the map); `compare`'s map numbers before and after
+(mean site distance from the contoured density, the share inside the contour, the share of the
+density within 1 nm of the model) and the correlation of the map with the model's density over
+the voxels within the model's reach; and the shape change (RMSD from the run's result after
+superposition). Reading the map takes about 0.5 s; on 6HB-C (720 nt, EMD-13630, 308^3 voxels) the
+whole run took 30 s and 0.54 GiB.
+
+The CLI and the app share the steps (`maprelax::ready`, `relax_into_map`, `finish`,
+`write_fitted`) and their lines, so the app's block is the command line's but for what set the
+hand and where a typed resolution came from.
 
 ### Provenance stamps (`provenance.rs`)
 
