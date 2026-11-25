@@ -11,8 +11,9 @@
 # closes; Esc stops the run. Every key is described in docs/app.md ("Capture mode"); si.toml's
 # header lists them in brief. A shot naming the same design, setup, run and relax as the one
 # before keeps its session; any other opens afresh, so the shots are ordered by session.
-# Three sessions relax in the run: the young tile from its setup (and again from its run file,
-# for two runs to compare) and the three-tile design for the map, about a minute in all.
+# Four sessions relax in the run: the young tile from its setup (and again from its run file,
+# for two runs to compare) and the three-tile design for the map twice, the first time also
+# relaxed into the map, about a minute and a half in all.
 # The run files, references and the two design copies without saved loop roles (for the shots
 # of loops that still need a role) are outside the repository: edit [paths] to move them.
 
@@ -538,6 +539,39 @@ step = "inspect"
 page = "compare"
 colour = "reference"
 
+# The same session relaxed into the map (6.5 A, typed, since no EMDB header lies beside the map;
+# the mirror image, the hand the sheet takes in this map): the new run on screen with its block.
+[[shot]]
+name = "inspect-map-run"
+section = "inspect"
+caption = "The run relaxed into the map, colored by its distance to the density, with the later lines of its relax into map block and the form grayed, since this run is itself relaxed into the map."
+themes = ["light", "dark"]
+design = "5HTB_3X"
+setup = "sheet_EMD-13592"
+relax = true
+reference = "{refs}/emd_13592-5HTB-3X.map"
+map_relax = { resolution = 6.5, hand = "mirror" }
+overlay = true
+step = "inspect"
+page = "compare"
+colour = "reference"
+# The side panel scrolled to its end: the dark shot keeps the light one's session and scroll,
+# so only the end is the same in both. The block's later lines, the form and why it is grayed.
+scroll = 2000
+
+[[shot]]
+name = "export-map-structures"
+section = "export"
+caption = "Export with a run relaxed into a map on screen. In Runs its Save... is grayed, and Structures writes its fitted .dat and PDB in the frame of the map's mirror image."
+themes = ["light", "dark"]
+design = "5HTB_3X"
+setup = "sheet_EMD-13592"
+relax = true
+reference = "{refs}/emd_13592-5HTB-3X.map"
+map_relax = { resolution = 6.5, hand = "mirror" }
+step = "export"
+colour = "reference"
+
 [[shot]]
 name = "faq-no-role"
 section = "troubleshooting"
@@ -568,3 +602,22 @@ caption = "The Import structure window for a deposited structure, with the patch
 themes = ["light", "dark"]
 open = "{refs}/7ptk.pdb"
 step = "open"
+
+# Relax into map's form filled in for the map, before a relax into it: a fresh session of the
+# three-tile design (it relaxes again), whose form keeps the values inspect-map-run typed, as
+# the form is kept while the same map is open. It must not follow the shots of that session
+# directly, or it would keep their session and the run relaxed into the map on screen.
+[[shot]]
+name = "inspect-relax-into-map"
+section = "inspect"
+caption = "Relax into map under the comparison with a density map, filled in, with the resolution typed, since the map states none, and the hand set to the mirror image."
+themes = ["light", "dark"]
+design = "5HTB_3X"
+setup = "sheet_EMD-13592"
+relax = true
+reference = "{refs}/emd_13592-5HTB-3X.map"
+overlay = true
+step = "inspect"
+page = "compare"
+colour = "reference"
+scroll = 2000
