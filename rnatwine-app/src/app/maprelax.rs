@@ -516,8 +516,17 @@ impl RnatwineApp {
         self.atoms.clear();
         if self.representation == Representation::Atomistic {
             self.representation = Representation::Coarse;
-            self.status.push_str("  (coarse view: full atoms are built for the latest relax)");
+            self.status.push_str("  (coarse view: choose Full atom to build this run's atoms)");
         }
+    }
+
+    /// The map run on screen's design, case, flags and fitted coordinates (the model's frame):
+    /// what the full-atom view builds while it is on screen.
+    pub(super) fn map_atoms_source(
+        &self,
+    ) -> Option<(&DesignFiles, &RelaxationCase, &Flags, &Positions)> {
+        let m = self.maps.runs.get(&self.map_run_on_screen()?)?;
+        Some((&m.files, &*m.case, &m.flags, &m.pos))
     }
 
     /// The placement a map run on screen keeps, when the reference is the map it was relaxed

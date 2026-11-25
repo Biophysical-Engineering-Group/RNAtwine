@@ -1702,7 +1702,13 @@ impl RnatwineApp {
             self.status = "A full-atom build is already running.".into();
             return;
         }
-        let Some(s) = &self.solved else { return };
+        let Some((files, case, flags, pos)) = self.atoms_source() else { return };
+        let job = session::AtomisticJob {
+            files: files.clone(),
+            case: case.clone(),
+            pos: pos.clone(),
+            flags: flags.clone(),
+        };
         // Already built for these coordinates and options. The toggle is a draw change
         // and the export is a write.
         if self.atoms_are_current() {
@@ -1719,13 +1725,10 @@ impl RnatwineApp {
         self.atomistic_note = None;
         self.status = format!(
             "building full atoms for {} ({})...",
-            s.files.name,
+            job.files.name,
             geometry_word(self.atoms_geometry())
         );
-        self.atomistic_job = Some(session::AtomisticHandle::spawn(
-            session::AtomisticJob::of_geometry(s, self.atoms_geometry()),
-            self.solve_serial,
-        ));
+        self.atomistic_job = Some(session::AtomisticHandle::spawn(job, self.solve_serial));
     }
 
     /// Which coordinates the full-atom view and its export are built from: the ones the
@@ -1738,12 +1741,30 @@ impl RnatwineApp {
         }
     }
 
-    /// The coordinates the full-atom view and the export are built from.
-    fn atoms_pos<'a>(&self, s: &'a session::Solved) -> &'a rnatwine_core::geom::Positions {
-        match self.atoms_geometry() {
-            session::Geometry::Built => &s.case.pos_built,
-            session::Geometry::Relaxed => &s.pos,
-        }
+    /// What the full-atom view and its export are built from: the design, the case, the flags
+    /// and the coordinates the Relaxed / Initial switch draws. For a run relaxed into a map on
+    /// screen, its fitted structure (in the model's frame); otherwise the latest relax.
+    #[allow(clippy::type_complexity)]
+    fn atoms_source(
+        &self,
+    ) -> Option<(
+        &rnatwine_run::session::DesignFiles,
+        &rnatwine_core::model::RelaxationCase,
+        &rnatwine_core::config::Flags,
+        &rnatwine_core::geom::Positions,
+    )> {
+        let (files, case, flags, relaxed) = match self.map_atoms_source() {
+            Some(m) => m,
+            None => {
+                let s = self.solved.as_deref()?;
+                (&s.files, &s.case, &s.flags, &s.pos)
+            }
+        };
+        let pos = match self.atoms_geometry() {
+            session::Geometry::Built => &case.pos_built,
+            session::Geometry::Relaxed => relaxed,
+        };
+        Some((files, case, flags, pos))
     }
 
     /// Whether the cached structure may be drawn and written as this run's export.
@@ -1752,11 +1773,13 @@ impl RnatwineApp {
     /// options, the flags and the resolved sequence, and then a bitwise comparison of
     /// the coordinates the placement actually read. See [`session::ExportKey`].
     fn atoms_are_current(&self) -> bool {
-        let (Some(v), Some(s)) = (self.atoms.get(self.atoms_geometry()), &self.solved) else {
+        let (Some(v), Some((files, case, flags, pos))) =
+            (self.atoms.get(self.atoms_geometry()), self.atoms_source())
+        else {
             return false;
         };
-        match session::ExportKey::of(&s.files, &s.case, &s.flags, self.solve_serial) {
-            Ok(k) => v.is_current_for(&k, self.atoms_pos(s)),
+        match session::ExportKey::of(files, case, flags, self.solve_serial) {
+            Ok(k) => v.is_current_for(&k, pos),
             // The key could not be computed — the design's files have moved or stopped
             // parsing. Refusing to reuse is the safe answer.
             Err(_) => false,
@@ -1766,10 +1789,12 @@ impl RnatwineApp {
     /// Write the cached placement to `path`. Runs the writer and the measurements and
     /// nothing else.
     fn write_cached_pdb(&mut self, path: &std::path::Path) {
-        let (Some(v), Some(s)) = (self.atoms.get(self.atoms_geometry()), &self.solved) else {
+        let (Some(v), Some((files, case, flags, _))) =
+            (self.atoms.get(self.atoms_geometry()), self.atoms_source())
+        else {
             return;
         };
-        match session::export_pdb_from_placed(&s.files, &s.case, &v.placed, &s.flags, path) {
+        match session::export_pdb_from_placed(files, case, &v.placed, flags, path) {
             Ok(e) => {
                 self.status = format!(
                     "Full-atom structure written to {} ({:.0} ms)",
