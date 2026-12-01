@@ -21,7 +21,7 @@ CLI no longer has, so keep it in step with any change to them. The model itself 
 ## Before you start
 
 - **Find the binary:** `rnatwine --version`. If it is missing from `PATH`, use this repo's
-  `bin/rnatwine` (written by `scripts/bundle_macos.sh`), build it with
+  `bin/rnatwine` (written by `scripts/bundle_macos.sh`, which prints its full path), build it with
   `cargo build --release -p rnatwine-cli` (binary at `target/release/rnatwine`), or install
   the CLI with `pip install .`. **Release builds only:** a debug build is far slower
   and returns slightly different energies.

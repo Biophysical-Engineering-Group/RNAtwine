@@ -2,12 +2,21 @@
 //!
 //! `RNAtwine --capture <script.toml> <out dir>` runs a capture script instead
 //! (`rnatwine_app::app::capture`); `--render` and `--render-one` draw the 3D view to PNGs
-//! with no window (`rnatwine_app::app::render_mode`).
+//! with no window (`rnatwine_app::app::render_mode`). `RNAtwine --paths` prints where the app
+//! keeps its files and which design library it opens on, and exits.
 
 use rnatwine_app::app::{capture, render_mode, RnatwineApp};
 
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
+    // Preferences an earlier build kept in ~/.config/rnatwine come along, once (macOS).
+    for f in rnatwine_app::prefs::migrate() {
+        eprintln!("RNAtwine: preferences carried over to {}", f.display());
+    }
+    if args.iter().any(|a| a == "--paths") {
+        print_paths();
+        return Ok(());
+    }
     match render_mode::from_args(&args) {
         Ok(None) => {}
         Ok(Some(job)) => {
@@ -80,4 +89,17 @@ fn main() -> eframe::Result<()> {
             }))
         }),
     )
+}
+
+/// Where the app keeps its files and the library it opens on, one per line (`--paths`).
+/// Resolving the library fills the user's copy from the bundle, as a launch does.
+fn print_paths() {
+    use rnatwine_app::prefs;
+    let show = |p: Option<std::path::PathBuf>| {
+        p.map_or_else(|| "(none)".to_string(), |p| p.display().to_string())
+    };
+    println!("library      {}", show(prefs::library()));
+    println!("preferences  {}", show(prefs::Prefs::path()));
+    println!("relax times  {}", show(rnatwine_app::estimate::Timings::path()));
+    println!("caches       {}", prefs::cache_dir().display());
 }

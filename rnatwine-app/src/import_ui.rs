@@ -5,6 +5,10 @@
 //! only chooses options and re-imports. A loop is declined by clearing its pairs from the
 //! dot-bracket ([`import::clear_pairs`]), a lock by [`ImportOptions::unlock`], so a design
 //! opened from here is exactly what `rnatwine import` writes with the same choices.
+//!
+//! Nothing is written until **Import**. The dialog first shows the design folder the import
+//! writes, beside the input by default ([`import::out_dir`]), and **Change...** picks another
+//! place for it, so a read-only input folder or a shared one need not receive it.
 
 use std::path::{Path, PathBuf};
 
@@ -26,6 +30,8 @@ pub struct ImportUi {
     pub open: bool,
     input: Input,
     opts: ImportOptions,
+    /// The design folder the next import writes.
+    dest: PathBuf,
     job: Option<ImportHandle>,
     done: Option<Imported>,
     error: Option<String>,
@@ -213,13 +219,17 @@ fn ask(def: &Path) -> Option<PathBuf> {
 }
 
 impl ImportUi {
-    /// Import `input` with default options on a worker thread and open the dialog on it.
+    /// Open the dialog on `input` with default options. Nothing is imported or written until
+    /// the user presses Import ([`Self::import_now`]).
     #[must_use]
-    pub fn start(input: Input) -> Self {
-        let mut s = Self {
+    pub fn new(input: Input) -> Self {
+        let opts = ImportOptions::default();
+        let dest = import::out_dir(&input, &opts);
+        Self {
             open: true,
             input,
-            opts: ImportOptions::default(),
+            opts,
+            dest,
             job: None,
             done: None,
             error: None,
@@ -230,9 +240,21 @@ impl ImportUi {
             keep_declined: Vec::new(),
             python: None,
             json_button: PyfurnaceJsonButton::default(),
-        };
-        s.run();
-        s
+        }
+    }
+
+    /// Import into the design folder shown, as the Import button does: for a script, which
+    /// imports at once into the default folder, as `rnatwine import` does.
+    pub fn import_now(&mut self) {
+        if self.job.is_none() && self.done.is_none() {
+            self.run();
+        }
+    }
+
+    /// The design folder the next import writes.
+    #[must_use]
+    pub fn destination(&self) -> &Path {
+        &self.dest
     }
 
     /// Whether an import is running.
@@ -243,6 +265,7 @@ impl ImportUi {
 
     fn run(&mut self) {
         self.error = None;
+        self.opts.out_dir = Some(self.dest.clone());
         self.job =
             Some(ImportHandle::spawn(self.input.clone(), self.opts.clone(), Flags::adopted()));
     }
@@ -257,16 +280,53 @@ impl ImportUi {
         self.done = Some(x);
     }
 
-    /// The options a re-import would use ([`import::options_with`]).
+    /// The options a re-import would use ([`import::options_with`]), writing to the design
+    /// folder shown.
     fn next_options(&self) -> ImportOptions {
-        let Some(x) = &self.done else { return self.opts.clone() };
-        let c = import::Choices {
-            dot_bracket: self.db_text.clone(),
-            keep_loop: self.keep_loop.clone(),
-            keep_lock: self.keep_lock.clone(),
-            restore_declined: self.keep_declined.clone(),
+        let mut next = match &self.done {
+            None => self.opts.clone(),
+            Some(x) => {
+                let c = import::Choices {
+                    dot_bracket: self.db_text.clone(),
+                    keep_loop: self.keep_loop.clone(),
+                    keep_lock: self.keep_lock.clone(),
+                    restore_declined: self.keep_declined.clone(),
+                };
+                import::options_with(&self.opts, &x.report, &c)
+            }
         };
-        import::options_with(&self.opts, &x.report, &c)
+        next.out_dir = Some(self.dest.clone());
+        next
+    }
+
+    /// The design folder line: where the import writes, and Change... to pick another place.
+    fn destination_row(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Writes the design folder");
+            ui.label(RichText::new(self.dest.display().to_string()).monospace());
+            let change = ui
+                .add_enabled(self.job.is_none(), egui::Button::new("Change..."))
+                .on_hover_text("Choose the folder the design folder is written into.");
+            if change.clicked() {
+                let mut d = rfd::FileDialog::new()
+                    .set_title("Choose where to write the imported design's folder");
+                if let Some(parent) = self.dest.parent().filter(|p| p.is_dir()) {
+                    d = d.set_directory(parent);
+                }
+                if let Some(dir) = d.pick_folder() {
+                    self.dest = dir.join(import::design_name(&self.input, &self.opts));
+                }
+            }
+        });
+        if self.done.is_none() && self.dest.exists() {
+            ui.label(
+                RichText::new(
+                    "That folder exists: the import replaces its files of the same name.",
+                )
+                .small()
+                .color(crate::theme::alert(ui)),
+            );
+        }
     }
 
     /// Draw the dialog; call once per frame while [`Self::open`].
@@ -304,6 +364,19 @@ impl ImportUi {
 
     fn body(&mut self, ui: &mut egui::Ui) -> Option<Action> {
         ui.label(RichText::new(self.input_label()).monospace());
+        self.destination_row(ui);
+        if self.job.is_none() && self.done.is_none() {
+            if let Some(e) = &self.error {
+                ui.label(
+                    RichText::new(format!("import failed: {e}")).color(crate::theme::alert(ui)),
+                );
+            }
+            ui.label("Nothing is written until Import.");
+            if ui.button(RichText::new("Import").strong()).clicked() {
+                self.run();
+            }
+            return None;
+        }
         if self.job.is_some() {
             ui.horizontal(|ui| {
                 ui.add(egui::Spinner::new());

@@ -3,8 +3,9 @@
 //! the shape on screen is carried across it and a relax starts from there, so the view shows
 //! the effect as it relaxes. See [`rnatwine_run::adjust`].
 //!
-//! Edits go to a working copy beside the design ([`adj::WORK_DIR`]); the design itself is
-//! never written. Save writes the edited design as a new design folder.
+//! Edits go to a working copy in the app's cache folder ([`adj::work_dir`],
+//! [`crate::prefs::cache_dir`]); the design itself is never written. Save writes the edited
+//! design as a new design folder.
 //!
 //! With copies or a lattice set up in Assemble, the view shows the assembly: an edit is made
 //! to the tile, so every copy changes with it, each copy's shape is carried across it on its
@@ -153,7 +154,7 @@ impl Session {
         let (reply, rx) = mpsc::channel::<Rep>();
         std::thread::spawn(move || {
             let opened = (|| -> anyhow::Result<(adj::Editor, DesignFiles)> {
-                let dir = adj::work_dir(&origin);
+                let dir = adj::work_dir(&crate::prefs::cache_dir(), &origin);
                 std::fs::create_dir_all(&dir)?;
                 let (w, _) = match (engine, &python) {
                     (adj::Engine::Native, _) => {
@@ -498,7 +499,7 @@ impl RnatwineApp {
             "{}: editing lengths, {}; edits go to {}",
             s.files.name,
             s.engine,
-            adj::work_dir(&origin).display()
+            adj::work_dir(&crate::prefs::cache_dir(), &origin).display()
         );
         self.adjust.save_name = adj::next_save_name(&origin);
         self.files = Some(s.files.clone());

@@ -14,7 +14,8 @@ egui draws the shell and wgpu the molecular viewer. The crate holds only the ren
 the shell: `render` (pipelines, instance buffers, depth/pick targets), `build_draw`
 (scene -> GPU instances), `atomistic` (`AtomicStructure` -> GPU instances), `offscreen`
 (headless PNG/pick readback), `raster` (shared draw-to-target path), `drawstate`
-(egui-wgpu paint callback resources), `prefs` (remembered folder), `assemble` (the
+(egui-wgpu paint callback resources), `prefs` (remembered folder, where the app keeps its
+files, which design library it opens), `assemble` (the
 Build step's tube/sheet, dendrimer, start-screen and saved-setup widgets), and `app` (the
 shell). Everything headless is in `rnatwine_run` and re-exported.
 
@@ -149,7 +150,7 @@ from the drawing, flexibility, and 5′ to 3′. Strain, bend and kissing-loop r
 
 | step | holds |
 |---|---|
-| Open | **Library** (the repository's `library/designs/`, found above the executable or working directory), **Folder**, **Open...** (one file of any kind it reads, opened as what it is, with the kinds listed under it; below), the registry picker when `RNATWINE_DESIGNS` is set, and the open folder's designs as cards (size, kissing loops, saved setups), found by typing part of a name. A design that cannot be built says why and does not open |
+| Open | **Library** (the repository's `library/designs/` when the app runs from a checkout, else the installed app's own copy; see Where the app keeps its files), **Folder**, **Open...** (one file of any kind it reads, opened as what it is, with the kinds listed under it; below), the registry picker when `RNATWINE_DESIGNS` is set, and the open folder's designs as cards (size, kissing loops, saved setups), found by typing part of a name. A design that cannot be built says why and does not open |
 | Build | first the design's saved setups as cards, each with what it builds and a badge when it carries settings that are not the adopted ones (`setups::describe`, read from the setup's own config), then what to set up: the tile alone, copies (dimer, ring, chain), a tube or sheet, or blocks from runs. Then the setup: loop roles, copies and topology or the lattice (below). Dendrimer growth is not offered (`rnatwine grow` has it). The design's files and its KL template are folded at the foot. **Relax** is pinned under the page |
 | Inspect | **This run**: metrics and the kissing-loop table; for a lattice the interior score (`analysis::lattice_score`). **Runs**: this session's runs, those not saved marked, with the opt-in comparison. **Compare**: the relaxed model against a structure, a density map or another run, and Relax into map for a map (below) |
 | Edit | stem, dovetail and linker length edits, and loop and motif slides, at the selected nucleotide, each relaxed from the shape on screen (below) |
@@ -219,6 +220,14 @@ Session; a `.pdb`, `.cif`, `.mmcif` or `.ent` is imported (`import_ui.rs`, see
 is imported as an oxRNA configuration (a `.dat` with its `.txt` is a design), and so is a `.top`
 with only its `.dat`; an `.rtrun` is a saved run. Anything else is refused with the list of what
 is read, which is the list under the button (`open::FORMATS`).
+
+**Where an import writes.** An import writes a design folder, and the input's own folder may be
+read-only, shared, or simply the wrong place. So the import dialog first shows the folder it
+will write, `<input folder>/<input name>/` by default (`import::out_dir`), and **Change...**
+picks the folder it goes into. Nothing is written until **Import**. A folder that already
+exists is named as such, since the import replaces its files of the same name. Re-import writes
+to the folder shown, so a changed folder takes effect there too. A capture script imports at
+once into the default folder, as `rnatwine import` does without `--out`.
 
 **A run file opened.** Its design opens under the run's flags, reference, assembly (or lattice)
 and loop roles, which become the Build step's, and the run is restored on a worker, not solved
@@ -683,7 +692,7 @@ and a leading `~`. Each `[[shot]]` takes:
 | `scroll` | points to scroll the side panel down (past its end stops at its end) |
 | `thermal` | the thermal motion on |
 | `handle` | `hover` or `pin`: the loop whose two handles stand farthest apart |
-| `open` | a file opened as Open opens it: a structure opens the import dialog |
+| `open` | a file opened as Open opens it: a structure opens the import dialog and imports at once into the default folder |
 | `wait_s` | seconds to wait once settled, before the picture |
 | `timeout_s` | seconds the state may take to settle before the shot gives up (900) |
 
@@ -1024,9 +1033,10 @@ they repeat the same change (`adjust::queue_click`). They are renumbered by that
 when it lands (`adjust::renumber_queue`). The base choice sets what is added: a copy of the
 clicked pair or base, or one named.
 
-**Files.** Edits go to a working copy in a hidden folder beside the design,
-`<design folder>/.rnatwine-adjust/<name>/`, which the design browser skips. The design itself
-is never written. Every loop's role in force when editing begins is written beside it
+**Files.** Edits go to a working copy in the app's cache folder,
+`<caches>/adjust/<key>/<name>/` (`adjust::work_dir`), `key` a hash of the design's folder so two
+designs of one name keep apart. The working copy is scratch, so it stays out of the design's
+folder, which then holds only what the user saved. The design itself is never written. Every loop's role in force when editing begins is written beside it
 (`<name>.loops.toml`, `adjust::pin_roles`), since a length edit keeps the loop keys but can
 move a loop's halves apart in the drawing (the misfit goes into the loops): under the default
 rule a loop drawn closed would then have no role and the relax would stop. A loop that had no
@@ -1069,6 +1079,98 @@ runs the same path. It makes each edit in turn and, with `--relax`, relaxes the 
 and again from the carried shape after each edit, reporting each relax on one line. `--quick`
 makes the relaxes after the edits quick relaxes, as the app's default, and ends with a
 reminder to relax the written design for the final model.
+
+### Where the app keeps its files
+
+The app writes its own files to the user's Library folder on macOS, and to the platform's
+configuration and cache folders elsewhere (`prefs.rs`). It never writes inside its bundle,
+because a signed bundle must stay as it was signed and one in /Applications may not be
+writable. It never writes scratch into a folder the user did not choose.
+
+| what | macOS | other platforms |
+|---|---|---|
+| preferences, `prefs.json`, and relax times, `timings.tsv` | `~/Library/Application Support/RNAtwine/` | `$XDG_CONFIG_HOME/rnatwine/` or `~/.config/rnatwine/`; `%APPDATA%\rnatwine\` on Windows |
+| an installed app's design library | `~/Library/Application Support/RNAtwine/library/designs/` | (no app bundle) |
+| the Edit step's working copies | `~/Library/Caches/RNAtwine/adjust/` | `$XDG_CACHE_HOME/rnatwine/` or `~/.cache/rnatwine/`; `%LOCALAPPDATA%\rnatwine\cache\` on Windows |
+| short-lived scratch (the pyFuRNAce worker, a relaxed `.dat` for a blueprint) | the system temporary folder | the same |
+
+`RNAtwine --paths` prints the folders this copy uses and the library it opens on.
+
+**Preferences.** On macOS a preferences file in `~/.config/rnatwine/`, where other platforms
+keep it, is copied to Application Support the first time the app runs (`prefs::migrate`), with
+`timings.tsv`. This happens once: only while Application Support holds no preferences, and
+never over a file already there. The old folder is left as it was, so an older build still
+reads its own, and it can be deleted.
+
+**The design library.** The app opens on the design library unless the user last opened
+another folder. The library is chosen once at launch (`prefs::resolve_library`), in this order:
+
+1. A repository's `library/designs/` (beside `library/figures.csv`) above the executable. A
+   checkout's app, in `bin/RNAtwine.app` or `target/release/`, opens on the library it was
+   built from, and nothing is copied.
+2. For an app bundle that carries the library (`Contents/Resources/library/designs/`, put
+   there by `scripts/bundle_macos.sh`), the user's copy in Application Support. The first
+   launch fills it from the bundle (`prefs::seed_library`). A later bundle, whose version or
+   list of designs differs, adds the designs the copy lacks. A design folder already there is
+   never overwritten, so a design the user changed keeps the changes, with the setups and loop
+   roles saved beside it. A design the user deleted stays deleted until a different bundle
+   arrives. Each folder is copied under a temporary name and then renamed, so an interrupted
+   copy never passes for a design. The file `.seeded-from-bundle` records the bundle that last
+   filled the copy.
+3. A repository's library above the working directory, for a binary built outside the
+   checkout.
+4. The user's copy in Application Support, when it exists.
+
+The **Library** button returns to the folder chosen this way.
+
+**Everything else** the app and the CLI write goes where the user asked: a save or export
+dialog, a picked folder, a script's output folder, or a command's `--out`. A few outputs go
+beside the design or the input by default, each the result of a user's action: saved setups
+(`<design>.setups/`), loop roles (`<name>.loops.toml`), an Edit save (a new folder beside the
+design's), a pyFuRNAce `.json` opened on its own (converted into a folder beside it), and an
+import (its folder, shown first and changeable, as under One Open). The CLI's `import` writes
+beside its input unless `--out` names another folder.
+
+### Signing and notarizing
+
+`scripts/bundle_macos.sh` signs ad hoc by default. That lets a bundle built on a Mac open on
+that Mac, but Gatekeeper stops a copy downloaded from the internet. A downloaded app opens
+without a warning only when it is signed with a Developer ID certificate and notarized by
+Apple. Both need an Apple Developer Program membership. The setup below is done once per Mac,
+and nothing secret goes into the repository.
+
+1. Create the certificate: Xcode > Settings > Accounts, the team, Manage Certificates, `+`,
+   Developer ID Application (or at developer.apple.com, Certificates). It is kept in the login
+   keychain, and `security find-identity -v -p codesigning` lists it by its full name,
+   `Developer ID Application: <name> (<team id>)`.
+2. Make an app-specific password at account.apple.com (Sign-In and Security). notarytool signs
+   in with it, never with the account's own password.
+3. Store the credentials in the keychain under a profile name:
+
+   ```sh
+   xcrun notarytool store-credentials rnatwine-notary \
+       --apple-id <Apple ID> --team-id <team id> --password <app-specific password>
+   ```
+
+   The script is given only the profile's name; the password stays in the keychain.
+
+Then one command signs, notarizes and packs the app:
+
+```sh
+./scripts/bundle_macos.sh --sign "Developer ID Application: <name> (<team id>)" \
+    --notarize rnatwine-notary --dmg
+```
+
+It signs each executable in the bundle and then the bundle, with the hardened runtime and a
+secure timestamp, and the CLI the same way. It sends the app and the CLI to Apple in one zip
+and waits for the verdict, staples the ticket to the app, and checks both with `spctl`. It then
+makes the disk image, signs it, has it notarized, staples it and checks it. A bare executable
+cannot carry a ticket, so Gatekeeper fetches the CLI's online the first time it runs. When
+Apple refuses a submission, the script stops and prints the `xcrun notarytool log` command
+that says why. `--dry-run` prints every one of these commands without running it.
+
+The hardened runtime needs no entitlements here. The app loads no plug-ins and generates no
+code at run time, and the Python it runs for pyFuRNAce is a separate process.
 
 ### UI invariants
 

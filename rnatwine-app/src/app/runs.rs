@@ -763,7 +763,7 @@ impl RnatwineApp {
             Ok(Opens::Design(p)) => self.adopt(&p),
             Ok(Opens::Pyfurnace(p)) => self.open_json(&p),
             Ok(Opens::Import(input)) => {
-                let mut d = crate::import_ui::ImportUi::start(input);
+                let mut d = crate::import_ui::ImportUi::new(input);
                 d.python.clone_from(&self.prefs.pyfurnace_python);
                 self.import_ui = Some(d);
             }

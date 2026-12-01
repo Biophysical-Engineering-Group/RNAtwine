@@ -57,7 +57,7 @@ Each refusal happens at load, by name, so a config always runs with every settin
   (`k_stack_scale = 1.0`, `k_diagonal_bend = 3676.0`) and soft stem braces (`KL_STEM_K` at
   3.0e3 through `[constants]`).
   Its values are pinned in the file rather than inherited from the adopted set. Its `[run]`
-  block leaves `designs` empty, because the repository ships no design data.
+  block leaves `designs` empty, so the file names no design.
 
 `rnatwine-core/tests/flag_contract.rs` checks both files against the flag sets they name,
 using only files the repository ships.

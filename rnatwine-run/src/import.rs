@@ -182,6 +182,26 @@ impl Input {
     }
 }
 
+/// The design's name: `opts.name`, else the input's file stem.
+#[must_use]
+pub fn design_name(input: &Input, opts: &ImportOptions) -> String {
+    opts.name.clone().unwrap_or_else(|| {
+        input
+            .path()
+            .file_stem()
+            .map_or_else(|| "imported".into(), |s| s.to_string_lossy().into_owned())
+    })
+}
+
+/// The folder the design is written to: `opts.out_dir`, else a folder named after the design
+/// beside the input ([`design_name`]).
+#[must_use]
+pub fn out_dir(input: &Input, opts: &ImportOptions) -> PathBuf {
+    opts.out_dir.clone().unwrap_or_else(|| {
+        input.path().parent().unwrap_or_else(|| Path::new(".")).join(design_name(input, opts))
+    })
+}
+
 /// How to import.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ImportOptions {
@@ -1571,16 +1591,8 @@ pub fn import(input: &Input, opts: &ImportOptions) -> Result<ImportReport> {
     );
     let (locks, locks_declined): (Vec<Lock>, Vec<Lock>) =
         found.into_iter().partition(|l| !l.sites.iter().any(|s| opts.unlock.contains(s)));
-    let name = opts.name.clone().unwrap_or_else(|| {
-        input
-            .path()
-            .file_stem()
-            .map_or_else(|| "imported".into(), |s| s.to_string_lossy().into_owned())
-    });
-    let out_dir = opts
-        .out_dir
-        .clone()
-        .unwrap_or_else(|| input.path().parent().unwrap_or_else(|| Path::new(".")).join(&name));
+    let name = design_name(input, opts);
+    let out_dir = out_dir(input, opts);
     let design = DesignOut {
         name: &name,
         seq: &st.seq,

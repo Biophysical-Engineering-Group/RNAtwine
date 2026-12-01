@@ -518,7 +518,7 @@ impl Runner {
         } else {
             self.actual = Some(([w.width, w.height], w.ppp));
         }
-        let lib = self.script.library.clone().or_else(crate::prefs::repo_library);
+        let lib = self.script.library.clone().or_else(crate::prefs::library);
         self.library = lib.filter(|l| l.is_dir());
         match &self.library {
             Some(l) => {
@@ -839,6 +839,11 @@ impl Runner {
             Act::OpenFile(p) => {
                 if p.is_file() {
                     app.open_path(p);
+                    // A script imports at once, into the default folder, as `rnatwine import`
+                    // does; the dialog's Import button is for a person.
+                    if let Some(d) = app.import_ui.as_mut() {
+                        d.import_now();
+                    }
                 } else {
                     self.problem(format!("nothing to open at {}", p.display()));
                 }

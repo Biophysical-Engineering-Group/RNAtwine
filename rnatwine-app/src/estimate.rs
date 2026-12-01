@@ -187,7 +187,7 @@ impl Timings {
     /// The times file beside the preferences file.
     #[must_use]
     pub fn path() -> Option<PathBuf> {
-        crate::prefs::Prefs::path().map(|p| p.with_file_name("timings.tsv"))
+        crate::prefs::Prefs::path().map(|p| p.with_file_name(crate::prefs::TIMINGS_FILE))
     }
 
     /// Read the times kept at `path`; a missing or damaged file gives none, and a damaged

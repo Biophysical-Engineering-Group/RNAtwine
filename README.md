@@ -1,266 +1,116 @@
-# RNAtwine (Rust)
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.webp">
+    <img src="docs/images/hero-light.webp" alt="The six-helix bundle 6HB-C relaxed by RNAtwine, colored along its strand" width="560">
+  </picture>
+</p>
 
-**Elastic relaxation of RNA origami designs.** A design exported from
-[pyFuRNAce](https://pyfurnace.de) as an oxDNA `.dat` plus its dot-bracket `.txt` is drawn
-with ideal helices whose kissing loops (KLs) only approximately meet. RNAtwine treats the
-structure as an elastic truss and minimizes its energy, so the loops close and the strain
-spreads over the whole object rather than staying where the drawing put the mismatch. It
-writes a relaxed `.dat` with its `.top`, a report, and optionally an all-atom PDB.
+# RNAtwine
 
-Two front ends over one pipeline:
+RNAtwine relaxes three-dimensional models of RNA. Each nucleotide is one site of an elastic network, in which the helices bend and twist as double-stranded RNA does. The relax closes the kissing loops that hold the design together, and carries their strain through the helices to a minimum of the model's energy. A single tile relaxes in seconds to a minute, and dimers, rings, chains, tubes and sheets of many tiles in minutes to hours. The result can be compared with a deposited structure or a cryo-EM map, relaxed into the map, and saved as an all-atom model.
 
-| | what it is | needs a GPU |
-|---|---|---|
-| `rnatwine` | headless CLI: solve, report, export, import a PDB, grow assemblies, edit lengths (natively, or through pyFuRNAce), A/B two parameter sets | no |
-| `rnatwine-app` | desktop viewer (egui + wgpu): load or import, solve, assemble, edit lengths and watch them relax, view in 3D, export | yes |
+**[User manual](https://biophysical-engineering-group.github.io/RNAtwine-Manual/)** · [Install](#install) · [Command line](#command-line) · [Agent skill](skills/rnatwine/SKILL.md) · [Changelog](CHANGELOG.md) · [Citation](#citation)
 
-Both call the `rnatwine-run` crate, so a scripted run and a click in the app produce
-the same numbers by construction.
+RNAtwine is a desktop app and a command-line tool, `rnatwine`, built on one pipeline, so a run from a script and a click in the app give the same numbers. It reads designs exported from [pyFuRNAce](https://pyfurnace.de), an oxDNA `.dat` with its dot-bracket `.txt`, and imports PDB and mmCIF structures as designs. A library of 73 designs comes with it.
+
+## What it does
+
+<table>
+<tr>
+<td width="44%">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/feature_relax-dark.webp">
+  <img src="docs/images/feature_relax-light.webp" alt="The five-helix tile 5HT-B relaxed and colored by how far each nucleotide moved from the drawing">
+</picture>
+</td>
+<td>
+<h3>Relax a design</h3>
+Open a pyFuRNAce design and relax it, in seconds to a minute for a single tile. Each nucleotide can be colored by how far the relax moved it from the drawing.
+<br><br><a href="https://biophysical-engineering-group.github.io/RNAtwine-Manual/getting-started/#a-first-relax-in-five-steps">A first relax</a>
+</td>
+</tr>
+<tr>
+<td>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/feature_assemble-dark.webp">
+  <img src="docs/images/feature_assemble-light.webp" alt="Four copies of a ring tile joined into a ring, drawn as twine">
+</picture>
+</td>
+<td>
+<h3>Build assemblies</h3>
+Copies of a tile join through their connector loops into dimers, rings, chains, tubes and sheets, and relaxed runs can serve as the blocks of a larger assembly.
+<br><br><a href="https://biophysical-engineering-group.github.io/RNAtwine-Manual/build/#dimer-ring-or-chain">Dimers, rings and chains</a>
+</td>
+</tr>
+<tr>
+<td>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/feature_compare-dark.webp">
+  <img src="docs/images/feature_compare-light.webp" alt="A relaxed model drawn inside the cryo-EM density map EMD-13592">
+</picture>
+</td>
+<td>
+<h3>Compare with experiment</h3>
+Compare a relaxed model with a deposited structure, nucleotide by nucleotide, or with a cryo-EM map, and relax it into the map as a starting model for the density.
+<br><br><a href="https://biophysical-engineering-group.github.io/RNAtwine-Manual/inspect/#compare">Compare</a>
+</td>
+</tr>
+</table>
 
 ## Install
 
-```bash
-pip install .            # from a checkout; the wheel is not on PyPI yet
-rnatwine --version
-rnatwine relax mydesign.dat --pdb mydesign_relaxed.pdb
-```
+RNAtwine is built from this repository, because no prebuilt app is published yet. Building needs Rust 1.98 or newer, for example from [rustup](https://rustup.rs), and a C linker, which on macOS comes with the Xcode command-line tools.
 
-`pip install .` compiles the CLI from source, so it needs:
-
-- Python 3.9 or newer and pip, which fetches the build backend, maturin, itself.
-- Rust 1.98 or newer, for example from [rustup](https://rustup.rs).
-- A C linker: Xcode Command Line Tools on macOS (`xcode-select --install`), `gcc`
-  on Linux (`build-essential` on Debian/Ubuntu), or Visual Studio Build Tools with
-  "Desktop development with C++" on Windows.
-- Network access on the first build, for maturin and the Rust crates.
-
-The binary links only the C library, so no other system library is needed. The build
-takes a few minutes, because the release profile optimizes the whole program at once.
-`pyproject.toml` pins the cargo profile to `release`. A `dev`-profile build returns
-slightly different solved energies (float contraction in the optimizer), so its numbers
-would differ from a released wheel's.
-
-A prebuilt wheel carries the compiled CLI and needs none of the above. One wheel per
-platform serves every Python version (tag `py3-none-<platform>`). Publishing a Release on
-GitHub runs `.github/workflows/wheels.yml`, which builds wheels for Linux x86_64/aarch64,
-macOS arm64/x86_64 and Windows x64.
-
-The wheel holds the CLI only: it names `rnatwine-cli`, whose dependency tree CI checks
-is free of GUI crates. Build the GUI from a checkout, as below.
-
-### From pyFuRNAce
-
-pyFuRNAce's Relax page runs this CLI on a single structure and lets you choose which
-kissing loops close. It needs rnatwine 0.2 or newer on `PATH`, or its path in
-`RNATWINE_BIN`. pyFuRNAce writes the `_forces.txt` mutual-trap file only when
-`oxdna-analysis-tools` imports. RNAtwine reads that file when it is present and works
-without it.
-
-## Build
-
-Rust stable, 1.98 or newer (`rust-version` in `Cargo.toml`).
+On macOS, one command run from the root of a checkout builds the app and the command-line tool and installs the app:
 
 ```sh
-cargo build --release
-cargo test --workspace --release
+./scripts/bundle_macos.sh --install    # builds bin/RNAtwine.app and bin/rnatwine, then copies the app to /Applications
 ```
 
-Always build `--release` to solve anything. The optimizer is L-BFGS-B over thousands
-of coordinates, and a debug build of a large design takes tens of minutes against
-seconds in release.
+The script first checks for the Xcode command-line tools and Rust, and prints the command that installs whichever is missing. When it finishes it prints the full paths of the app and the command-line tool, and the commands to open the app and to put the tool on `PATH`. `--install` copies the app to `/Applications`, or to `~/Applications` when `/Applications` is not writable, and asks before replacing an older copy. Without `--install` the script only builds. `--help` lists every option, among them signing and notarizing for distribution ([docs/app.md](docs/app.md), "Signing and notarizing").
 
-The shipped test suite runs on synthetic designs generated by the `rnatwine-fixture`
-crate ([docs/fixture.md](docs/fixture.md)), so a fresh clone needs no design data. Tests
-on real designs live in a separate dev-test crate kept beside the design data, outside
-this repository.
+The installed app carries the design library inside it and copies it on first launch to `~/Library/Application Support/RNAtwine/library/designs/`, where its **Library** button goes; its preferences are kept in the same folder. A bundle you build yourself opens without a warning, because nothing downloaded it.
 
-### Linux system packages
+On Linux and Windows, run the app from a checkout with `cargo run --release -p rnatwine-app`; on Linux it needs the development packages listed in [docs/building.md](docs/building.md#linux-system-packages). On any platform, `pip install .` builds the command-line tool alone and puts it on `PATH`. Always build in release mode, because a debug build relaxes a large design many times more slowly. [docs/building.md](docs/building.md) has the details: the wheel, the tests and the system packages.
 
-The CLI needs none. The GUI needs development headers:
+## Command line
+
+`rnatwine` runs the steps of the app from a terminal or a script, and the build script prints the command that puts it on `PATH`. Run from the root of a checkout, the commands below fetch the cryo-EM structure and map of the six-helix bundle 6HB-C, relax its design from the library, compare the result with the structure and relax it into the map:
 
 ```sh
-sudo apt-get install -y \
-  libgtk-3-dev \                              # rfd (native file dialogs)
-  libxkbcommon-dev libwayland-dev \           # winit (Wayland, keymaps)
-  libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
-  libx11-dev libxrandr-dev libxi-dev libxcursor-dev \   # winit (X11)
-  libvulkan-dev                               # wgpu (Vulkan loader)
+D=library/designs/6HBC_prog/6HBC_prog.dat
+curl -O https://files.rcsb.org/download/7PTL.cif
+curl -O https://ftp.ebi.ac.uk/pub/databases/emdb/structures/EMD-13630/map/emd_13630.map.gz && gunzip emd_13630.map.gz
+
+rnatwine relax $D --save 6hbc.rtrun --pdb 6hbc.pdb
+rnatwine compare $D --coords 6hbc.rtrun --reference 7PTL.cif
+rnatwine relax $D --map emd_13630.map --map-resolution 4.9 --map-pdb 6hbc_in_map.pdb
 ```
 
-macOS and Windows need nothing beyond the platform SDK.
+The first command relaxes the tile in about 20 seconds and writes the run file and an all-atom PDB. The second gives the C1′ RMSD of the relaxed model from the deposited structure, 6.77 Å. The third relaxes the model into the 4.9-Å map and writes it in the map's frame, so that it opens on the map in ChimeraX.
 
-## Pointing RNAtwine at your designs
-
-This repository ships no design data. The CLI and the app take a design path
-directly: pass the `.dat`, and RNAtwine finds the `.txt`, the optional `_forces.txt` and
-the optional `.top` beside it by stem.
-
-**The `_forces.txt` is optional.** It holds one `mutual_trap` per base pair, and RNAtwine
-reads only the two particle indices. The `.txt` dot-bracket carries the same pairing
-(round brackets plus the `PK_BRACKETS` layers), so `io::elastic_build::mutual_traps`
-derives the pair set from it when the file is absent. A present file is read verbatim.
-`&` separates strands in the dot-bracket and is skipped when indexing, because oxDNA
-numbers particles continuously across strands.
-
-`RNATWINE_DESIGNS` adds a registry, a name-to-design mapping that the app's design
-picker and design-reading tests resolve by name:
-
-```sh
-export RNATWINE_DESIGNS=/path/to/my_designs      # <root>/<name>/<name>.dat, or flat <root>/<name>.dat
-export RNATWINE_DESIGNS=/path/a:/path/b          # several roots, `;` on Windows
-export RNATWINE_DESIGNS=/path/to/designs.toml    # a registry file
-```
-
-Leaving it unset means no designs, and the tests that need them skip. The file format,
-the reference mapping and `[goldens]` are in [docs/registry.md](docs/registry.md).
-
-## Run the CLI
-
-```sh
-rnatwine inventory my_design.dat                  # topology only, no solve
-rnatwine loops my_design.dat --save               # kissing-loop roles -> my_design.loops.toml
-rnatwine relax my_design.dat                      # solve and report
-rnatwine relax my_design.dat --config configs/adopted.toml \
-    --save out/d.rtrun --write-dat out/d_relaxed.dat --pdb out/d.pdb   # + out/d_relaxed.top
-rnatwine relax my_design.dat --start other.dat    # relax from given coordinates, same model
-rnatwine score my_design.dat --coords out/d.rtrun # energy and measures at coordinates, no solve
-rnatwine map-coords mono.dat --from dimer.dat --chains A,B --out start.dat   # another import, this order
-rnatwine compare my_design.dat --coords out/d.rtrun --reference 7ptq.cif      # C1' RMSD, or fit into a map (.mrc)
-rnatwine compare my_design.dat --coords out/d.rtrun --reference out/e.rtrun   # two runs: RMSD of the nucleotide sites
-rnatwine relax my_design.dat --map emd_1234.map --map-pdb out/d_in_map.pdb   # then relax the result into a cryo-EM map; the PDB lies in the map
-rnatwine report out/d.rtrun                       # re-print a saved run
-rnatwine export-pdb out/d.rtrun out/d.pdb         # export from a run file (or a design)
-rnatwine validate my_design.dat                   # built geometry against covalent limits
-rnatwine ab my_design.dat --set kl_diag_scale=4.0 --expect "closes the clasp loop"
-rnatwine discover my_designs/                     # which designs in a folder will build
-rnatwine grow my_design.dat --copies 40 --target-mg-ml 50 --snapshot-dir out/grow
-rnatwine adjust my_design.dat --edit 407:+1 --relax --out out/adj   # length edits (any design; --engine pyfurnace for yours)
-rnatwine pyfurnace-json imported/x.dat           # an import as a pyFuRNAce .json, kissing loops as motifs (needs pyFuRNAce)
-rnatwine pyfurnace-json my_design.dat --coords out/relaxed.dat   # the relaxed shape in a pyFuRNAce .json
-```
-
-`rnatwine <command> --help` documents every option. `--set key=value` overrides one
-flag through the same validated reader a config file uses, which refuses a misspelled or
-out-of-scope key by name. A config with an `[assembly]` block relaxes copies or a
-lattice instead of the single tile ([docs/assembly.md](docs/assembly.md)).
-
-`grow` builds a dendrimer one unit (or `--chunk` units) at a time onto free arms. It
-stops at `--copies` (0 means no copy limit) or `--seconds`, can hold a density with
-`--target-mg-ml` or `--target-occupancy`, writes snapshots with `--snapshot-dir`, and
-resumes from a snapshot with `--resume-joins copies_NNNN.toml --resume-from
-copies_NNNN.pos`.
-
-A long relax prints a progress line on stderr every 30 s, and the report goes to stdout.
-
-### Reading the output
-
-Four numbers describe a solve, and the report prints all four: energy, termination,
-hard clashes and kissing loops formed. Read them together, never the energy alone. The
-`conditioning barrier` line counts records held at a degenerate-reading barrier (weight below
-1): a result is reported as resting on one when it does.
-`termination` is `converged`, `iteration_cap`, `settled`, `stalled` or `abnormal`, and
-every label but `converged` is a caveat on its energy: `settled` means the shape stopped
-changing (less than 0.025 nm rms over the last 20000 iterations) before the gradient reached
-its stop, so the structure is the run's answer but the energy is not a minimum's.
-
-`kl_formed` is a 5-degree twist-register test, not a distance test: a loop can be
-closed in distance and still read as not formed. The report prints each loop's gap
-and twist error beside it for that reason.
-
-At the adopted defaults a relax is two solves: the relax, then a final crossover stage from
-its result (`xo_stage`, [docs/physics.md](docs/physics.md)). The four numbers are the final
-stage's; its `final stage` line gives the first solve's energy, termination and iterations.
-
-## Run the app
-
-```sh
-cargo run --release -p rnatwine-app
-```
-
-On macOS, build a double-clickable bundle instead:
-
-```sh
-./scripts/bundle_macos.sh          # -> bin/RNAtwine.app and bin/rnatwine
-```
-
-Cargo keeps its build output in `target/`; the script copies the finished app and the
-command-line tool to `bin/` at the repository root. The app opens on the repository's
-`library/designs/` (or the folder last opened), and the Designs tab's **Library** button
-returns there.
-
-### Running it
-
-A bundle you build yourself opens without a dialog. The CLI installs with `pip`, and
-the app is built from a checkout as above, so neither ships as a prebuilt executable.
-
-The app's tabs, panels and controls are described in [docs/app.md](docs/app.md).
+Read the report's energy, termination, hard clashes and kissing loops formed together, never the energy alone; [docs/cli.md](docs/cli.md) explains each line and lists every command. `rnatwine <command> --help` documents every option.
 
 ## Working with a coding agent
 
-The repository carries a skill that teaches a coding agent to drive the CLI:
-[skills/rnatwine/SKILL.md](skills/rnatwine/SKILL.md). It is organized by task: relax a design
-and read the report, set loop roles and clasp isomers, build dimers, rings, tubes and sheets,
-import a PDB or mmCIF, compare a model with an experimental structure or another run, edit lengths, grow
-dendrimers, run A/B tests and export for other tools. A helper script covers batches, reports,
-configs and C1′ RMSD. [AGENTS.md](AGENTS.md) points any agent there, with the build, test and
-reporting rules for changing the code.
+The repository carries a skill that teaches a coding agent to drive the CLI: [skills/rnatwine/SKILL.md](skills/rnatwine/SKILL.md). It is organized by task: relax a design and read the report, set loop roles and clasp isomers, build dimers, rings, tubes and sheets, import a PDB or mmCIF, compare a model with an experimental structure, a cryo-EM map or another run, relax into a map, edit lengths, and export for other tools. [AGENTS.md](AGENTS.md) points any agent there, with the build, test and reporting rules for changing the code.
 
-The skill is plain Markdown with a short YAML header, so it works with whichever agent reads
-it: point the agent at this repository and ask it to read `skills/rnatwine/SKILL.md` before
-running anything. Tools that look for skills in `.claude/skills/` find a pointer to it there.
-A test (`cargo test -p rnatwine-cli skill`) fails when the skill names a command, option, flag
-or path the code no longer has, so it is updated with the code.
+The skill is plain Markdown with a short YAML header, so any agent that reads files can use it: point the agent at this repository and ask it to read `skills/rnatwine/SKILL.md` before running anything. A test (`cargo test -p rnatwine-cli skill`) fails when the skill names a command, option or path that the code no longer has, so the skill changes with the code. Tools that look for skills in `.claude/skills/` find a pointer to it there.
 
-The agent still needs the `rnatwine` binary (see [Install](#install) or [Build](#build)),
-and it is told to ask before long runs and to hand back structures as PDB or mmCIF files.
-
-## Repository layout
-
-```
-rnatwine-core/      geometry, physics terms, solver, config. Depends on thiserror, serde_json, toml.
-rnatwine-pdb/       all-atom PDB export from the relaxed coarse model.
-rnatwine-run/       headless pipeline: discover, load, solve, assemble, save, export; knob spec.
-rnatwine-app/       desktop app: renderer, egui shell, GPU instance building.
-rnatwine-cli/       the `rnatwine` binary.
-rnatwine-fixture/   synthetic design files for tests.
-
-docs/               long-form reference (below).
-configs/            parameter files: adopted.toml (the defaults), coax_off.toml.
-assets/             application icon.
-scripts/            macOS bundling, headless dependency check.
-skills/rnatwine/    the agent skill for driving the CLI (above); AGENTS.md points to it.
-```
-
-`rnatwine-run` keeps the CLI free of GUI crates. A feature both front ends need belongs
-there, and `rnatwine-app` adds only the renderer and the shell.
+The agent still needs the `rnatwine` binary ([Install](#install)), and the skill tells it to ask before long runs and to hand back structures as PDB or mmCIF files.
 
 ## Documentation
 
-Each module has a short header with what it does and the facts a caller needs; the
-long form is in `docs/`. `cargo doc --open` gives per-item documentation. What changed in
-each release is in [CHANGELOG.md](CHANGELOG.md).
+The [user manual](https://biophysical-engineering-group.github.io/RNAtwine-Manual/) describes the app step by step and the command line by task. The reference for developers is in [docs/](docs/README.md): the energy terms, the run configs, the solver, the all-atom export and import, assemblies, and the layout of the code.
 
-| file | contents |
-|---|---|
-| [docs/term_reference.md](docs/term_reference.md) | every energy term: geometry, constants, gradient structure; model construction; kissing-loop templates and registers; report checks |
-| [docs/config.md](docs/config.md) | run config files: sections, what a config may not say, the shipped configs |
-| [docs/physics.md](docs/physics.md) | units and boundaries, tuned constants and their sources, upstream behaviors reproduced on purpose |
-| [docs/numerics.md](docs/numerics.md) | L-BFGS-B, Levenberg-Marquardt, Powell, gradient checking, the neighbor grid |
-| [docs/pdb_export.md](docs/pdb_export.md) | helix construction, placement pass order, backbone repair, steric relief, residue libraries |
-| [docs/pdb_import.md](docs/pdb_import.md) | `rnatwine import`: reading a PDB, mmCIF or bare oxRNA configuration into a design; pair and loop inference, locks, the manifest, what it was checked against |
-| [docs/assembly.md](docs/assembly.md) | multi-copy assemblies: loop roles, joins, placement, tubes and sheets |
-| [docs/strands.md](docs/strands.md) | strand boundaries and what they cut |
-| [docs/registry.md](docs/registry.md) | the `RNATWINE_DESIGNS` format, the reference mapping, `[goldens]` |
-| [docs/app.md](docs/app.md) | the run layer (session, scene, camera, knobs, run files) and the app on top of it |
-| [docs/fixture.md](docs/fixture.md) | the synthetic test designs |
+## Citation
+
+C. Geary and K. Göpfrich, RNAtwine: predicting conformers and complexes of RNA nanostructures from their design (in preparation).
 
 ## AI use
 
-This code was co-developed with Anthropic's Claude Science, using Claude Opus 5.5 and earlier
-Claude models, which wrote and revised code, tests and documentation under the author's
-direction. The author
-has reviewed and tested each function and takes full responsibility for the code.
+This code was co-developed with Anthropic's Claude Science, using Claude Opus 5.5 and earlier Claude models, which wrote and revised code, tests and documentation under the author's direction. The author has reviewed and tested each function and takes full responsibility for the code.
 
 ## License
 
-MIT — see [LICENSE](LICENSE). Copyright (c) 2026 Cody Geary.
+MIT; see [LICENSE](LICENSE). Copyright (c) 2026 Cody Geary.

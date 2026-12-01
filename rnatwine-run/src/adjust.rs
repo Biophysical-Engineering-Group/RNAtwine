@@ -29,9 +29,9 @@ pub const EDIT_SCRIPT: &str = include_str!("../python/pyfurnace_edit.py");
 /// Environment variable naming the Python to use, ahead of the ones searched for.
 pub const PYTHON_ENV: &str = "RNATWINE_PYFURNACE_PYTHON";
 
-/// The hidden folder, beside a design, that holds its working copy while it is adjusted. The
-/// design browser does not scan hidden folders.
-pub const WORK_DIR: &str = ".rnatwine-adjust";
+/// The folder, inside the cache folder the caller gives [`work_dir`], that holds the working
+/// copies of designs being adjusted.
+pub const WORK_DIR: &str = "adjust";
 
 /// Nearest kept neighbors a new nucleotide is placed by ([`carry_positions`]).
 pub const CARRY_NEIGHBOURS: usize = 8;
@@ -1099,10 +1099,19 @@ pub fn renumber_queue(queue: Vec<Queued>, map: &[i64]) -> (Vec<Queued>, Vec<usiz
     (kept, dropped)
 }
 
-/// The folder holding `files`' working copy: `<design folder>/.rnatwine-adjust/<name>/`.
+/// The folder holding `files`' working copy: `<cache>/adjust/<key>/<name>/`, `cache` the
+/// app's cache folder and `key` a 64-bit FNV-1a hash of the design's folder, so two designs
+/// of one name in different folders never share a working copy. The working copy is scratch:
+/// it is kept out of the design's folder, which then holds only what the user saved.
 #[must_use]
-pub fn work_dir(files: &DesignFiles) -> PathBuf {
-    files.dat.parent().unwrap_or_else(|| Path::new(".")).join(WORK_DIR).join(&files.name)
+pub fn work_dir(cache: &Path, files: &DesignFiles) -> PathBuf {
+    let folder = files.dat.parent().unwrap_or_else(|| Path::new("."));
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in folder.to_string_lossy().bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    cache.join(WORK_DIR).join(format!("{h:016x}")).join(&files.name)
 }
 
 /// The design's pyFuRNAce `.json`, which Adjust edits.

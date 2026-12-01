@@ -166,7 +166,16 @@ fn working_copy_saves_and_json_live_where_the_docs_say() {
     let folder = root.join("tile");
     std::fs::create_dir_all(&folder).unwrap();
     let f = design_in(&folder, "tile");
-    assert_eq!(work_dir(&f), folder.join(WORK_DIR).join("tile"));
+    // The working copy is scratch in the cache folder, never beside the design, and a design
+    // of the same name in another folder gets its own.
+    let cache = root.join("cache");
+    let w = work_dir(&cache, &f);
+    assert!(w.starts_with(cache.join(WORK_DIR)) && w.ends_with("tile"), "{}", w.display());
+    assert!(!w.starts_with(&folder), "{}", w.display());
+    let other = root.join("elsewhere").join("tile");
+    std::fs::create_dir_all(&other).unwrap();
+    assert_ne!(work_dir(&cache, &design_in(&other, "tile")), w);
+    assert_eq!(work_dir(&cache, &f), w, "the same design, the same working copy");
     assert!(design_json(&f).unwrap_err().to_string().contains("no pyFuRNAce .json"));
     std::fs::write(folder.join("tile.json"), "{}").unwrap();
     assert_eq!(design_json(&f).unwrap(), folder.join("tile.json"));
@@ -177,7 +186,6 @@ fn working_copy_saves_and_json_live_where_the_docs_say() {
     // The working copy carries the saved loop roles file.
     std::fs::write(crate::session::roles_path(&f), "[loops]\n").unwrap();
     // The worker writes the working copy there when a design opens.
-    let w = work_dir(&f);
     std::fs::create_dir_all(&w).unwrap();
     design_in(&w, "tile");
     let wf = working_files(&f, &w).unwrap();

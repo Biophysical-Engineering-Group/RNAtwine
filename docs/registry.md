@@ -1,8 +1,8 @@
 # Design registry
 
-The registry locates designs by name. The repository ships no design data, so the registry
-lives with the data. The CLI and the app also take a design path directly, which works
-without the registry.
+The registry locates designs by name, and it lives with the design data it names. The CLI
+and the app also take a design path directly, which works without the registry; the library
+in `library/designs/` is opened that way.
 
 The shipped `cargo test` suite runs on synthetic designs from `rnatwine-fixture`
 ([fixture.md](fixture.md)) and leaves the registry unused. Tests that need real designs live

@@ -4706,3 +4706,7 @@ mod skill_tests;
 #[cfg(test)]
 #[path = "tests/adjust.rs"]
 mod adjust_tests;
+
+#[cfg(all(test, unix))]
+#[path = "tests/bundle_script.rs"]
+mod bundle_script_tests;

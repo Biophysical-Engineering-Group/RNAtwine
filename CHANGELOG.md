@@ -6,6 +6,49 @@ CI and publishes the wheels (`.github/workflows/`).
 
 ## Unreleased
 
+- **The macOS build, and the app as an installed Mac app.**
+  - *One command.* `scripts/bundle_macos.sh` checks the machine first (macOS, the Xcode
+    command-line tools, Rust and its version against `rust-version`) and prints the command
+    that installs what is missing. It ends with the full paths and sizes of `RNAtwine.app` and
+    `rnatwine`, and the commands to open the app, install it and put the CLI on `PATH`.
+    `--install` copies the app to `/Applications` (`~/Applications` when that is not writable),
+    asking before it replaces an older copy (`--yes` does not ask; `--install-dir` picks
+    another folder); `--open` shows the result in Finder; `--help` lists every option. The
+    default is still an ad-hoc-signed bundle in `bin/`.
+  - *Ready for distribution.* `--sign "Developer ID Application: ..."` signs each executable in
+    the bundle and then the bundle, and the CLI, with the hardened runtime and a secure
+    timestamp; `--deep` is no longer used. `--dmg` makes a disk image with an Applications
+    shortcut. `--notarize <profile>` sends the app and the CLI to Apple's notary service in one
+    zip, staples the app, and checks with `spctl`, then does the same for the disk image.
+    `--dry-run` prints every command without running it. The one-time setup is in docs/app.md,
+    "Signing and notarizing".
+  - *The library travels with the app.* The bundle carries `library/designs/` in
+    `Contents/Resources/`. An installed copy, with no repository above it, opens on its own
+    copy in `~/Library/Application Support/RNAtwine/library/designs/`, filled from the bundle on
+    first launch and topped up with the designs it lacks when a different bundle arrives; a
+    design folder already there is never overwritten (`prefs::resolve_library`,
+    `prefs::seed_library`). An app run from a checkout opens on the checkout's library, as
+    before. Nothing is written inside the bundle.
+  - *Mac folders.* On macOS the preferences and relax times live in
+    `~/Library/Application Support/RNAtwine/`, copied once from `~/.config/rnatwine/`. The Edit
+    step's working copy moved from a hidden `.rnatwine-adjust/` beside each design to the cache
+    folder (`~/Library/Caches/RNAtwine/adjust/` on macOS); an old `.rnatwine-adjust/` can be
+    deleted. Other platforms keep their preferences where they were. `RNAtwine --paths` prints
+    the folders in use. docs/app.md, "Where the app keeps its files", lists everything written.
+  - *Import asks where.* The app's import dialog shows the design folder it will write and
+    **Change...** picks another place; nothing is written until **Import**. `rnatwine import`
+    and capture scripts are unchanged.
+  - *No `.rtrun` document type.* The windowing stack (winit 0.30 under eframe 0.36) gives the
+    app no way to receive the file Finder passes at launch, so the bundle does not claim run
+    files; Open... reads them.
+  - Results are unchanged.
+- **README rewritten for new users.** It opens with a picture of a relaxed design, says what RNAtwine does, and shows
+  three features with images from the user manual (`docs/images/`, light and dark), the install command and a
+  three-command example on 6HB-C. The longer reference moved to `docs/`, unchanged: building with pip and cargo
+  and the Linux packages to docs/building.md, the command list, the report and how designs are found to
+  docs/cli.md, and the documentation table and code layout to docs/README.md. docs/config.md and
+  docs/registry.md no longer say that the repository ships no design data.
+
 - **Relax into a map in the app, and the fitted structure in the map's frame.**
   - *Frame.* `--map-dat` and `--map-pdb` now write the structure fitted in the map's frame, the
     placement applied, so the PDB opens on the map in ChimeraX. When the map's hand is the

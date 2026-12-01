@@ -203,10 +203,9 @@ pub fn from_env() -> Option<&'static Registry> {
 pub fn skip_notice(what: &str) -> String {
     format!(
         "SKIP: {what} needs design inputs, and {ENV_DESIGNS} is unset or resolves to none. \
-         This repository ships no design data — the PyfuRNAce exports are not \
-         distributable. Point {ENV_DESIGNS} at a folder of designs (one \
-         subdirectory each, or a flat folder), or at a registry file. \
-         See README.md, \"Pointing RNAtwine at your designs\"."
+         Point {ENV_DESIGNS} at a folder of designs (one subdirectory each, or a flat \
+         folder), or at a registry file. \
+         See docs/cli.md, \"Pointing RNAtwine at your designs\"."
     )
 }
 

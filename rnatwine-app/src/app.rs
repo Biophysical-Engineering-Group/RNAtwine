@@ -354,7 +354,8 @@ pub struct RnatwineApp {
     scan: Option<Scan>,
     /// Remembered across launches, so the app reopens where the user left off.
     prefs: Prefs,
-    /// The repository's design library, found once at startup ([`crate::prefs::repo_library`]).
+    /// The design library, found once at startup ([`crate::prefs::library`]): a checkout's
+    /// `library/designs/`, or the user's copy filled from the app bundle.
     library: Option<std::path::PathBuf>,
 
     /// Every completed solve this session, bounded. A re-run adds to this; it never overwrites.
@@ -623,15 +624,15 @@ impl RnatwineApp {
         app.gpu = Some(rs.clone());
         app.timings = crate::estimate::Timings::load_from(crate::estimate::Timings::path());
 
-        // The last folder scanned, else the repository's design library. A remembered folder
-        // that has since been deleted or unmounted is passed over silently.
+        // The last folder scanned, else the design library. A remembered folder that has
+        // since been deleted or unmounted is passed over silently.
         app.prefs = Prefs::load();
         app.view.plain_twine = app.prefs.plain_twine;
         // The CPU cores relaxes draw on, as set in Settings (else half the cores).
         if let Some(n) = app.prefs.cpu_cores {
             rnatwine_core::solve::pool::set_thread_cap(n);
         }
-        app.library = crate::prefs::repo_library();
+        app.library = crate::prefs::library();
         let start =
             app.prefs.last_folder.clone().filter(|d| d.is_dir()).or_else(|| app.library.clone());
         if let Some(dir) = start {
@@ -812,8 +813,8 @@ impl RnatwineApp {
     /// Open the folder picker. **This is the app's front door.**
     fn open_folder_dialog(&mut self) {
         let mut dlg = rfd::FileDialog::new().set_title("Choose a folder of RNA origami designs");
-        // Start where the user last was, else in the repository's library, not at the
-        // process working directory.
+        // Start where the user last was, else in the design library, not at the process
+        // working directory.
         let start =
             self.prefs.last_folder.clone().filter(|p| p.is_dir()).or_else(|| self.library.clone());
         if let Some(d) = start {
