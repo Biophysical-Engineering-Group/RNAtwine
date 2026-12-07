@@ -2218,7 +2218,8 @@ fn driver_first_closes_the_clasps_a_stage_at_a_time_under_the_same_energy() {
 }
 
 /// The relax of a design with no map is the relax before the density term existed, bit for bit:
-/// the energy and every coordinate as cb14c3a (d4eb5db) computes them on this fixture.
+/// the energy and every coordinate as cb14c3a (d4eb5db) computes them on this fixture, at
+/// `k_diagonal_bend` 8300 (at 8065: 0x4078_9903_8126_62fe and 0x1162_ce00_f8ee_af1d).
 #[test]
 fn a_relax_without_a_map_is_bit_identical_to_the_one_before_the_map_term() {
     let fx = rnatwine_fixture::labelled("session-no-map-regression", "closed");
@@ -2234,5 +2235,5 @@ fn a_relax_without_a_map_is_bit_identical_to_the_one_before_the_map_term() {
             h = h.wrapping_mul(0x0000_0100_0000_01b3);
         }
     }
-    assert_eq!((solved.energy.to_bits(), h), (0x4078_9903_8126_62fe, 0x1162_ce00_f8ee_af1d));
+    assert_eq!((solved.energy.to_bits(), h), (0x4078_a884_712e_3e68, 0x83b3_7c8b_33e9_2ccb));
 }

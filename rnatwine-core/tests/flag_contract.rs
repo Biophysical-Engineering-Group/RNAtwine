@@ -29,7 +29,7 @@ fn the_adopted_flags_differ_from_the_bare_signature_defaults() {
     let d = Flags::default();
     let a = Flags::adopted();
     assert_eq!(d.k_diagonal_bend, None);
-    assert_eq!(a.k_diagonal_bend, Some(8065.0));
+    assert_eq!(a.k_diagonal_bend, Some(8300.0));
     // And the three the config pins at values that currently equal the code
     // defaults — a guard against either codebase drifting.
     assert_eq!(a.curl_scale, 0.0159);

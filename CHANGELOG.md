@@ -6,6 +6,32 @@ CI and publishes the wheels (`.github/workflows/`).
 
 ## Unreleased
 
+- **The bend-sensitive diagonal comes from duplex mechanics alone.** `k_diagonal_bend` is
+  8300 pN/nm (`units::K_DIAGONAL_BEND`, `configs/adopted.toml`), fitted to duplex mechanics with
+  no deposited structure: with the five duplex-calibration constants held, the relaxed imported
+  duplex of 40, 60 and 100 bp was fitted to the calibration's own targets at 298 K (S 350 ± 100
+  pN, Lp 60 ± 3 nm, C 100 ± 5 nm, D 11.5 ± 3.3, each residual weighted by 1/half-width) over
+  4000-16000 pN/nm. The parabola through 7000-9000 has its minimum at 8332 (8329 with 160 bp
+  added, read tension-only as the calibration reads it), rounded to 8300 as `helix_rise_k` (848.2
+  to 850) and `helix_rise_twist_k` (44.4 to 45) were. It was 8065, from a screen against 7PTL,
+  7PTK and EMD-13592 (2026-09-29).
+  - *The calibration at 8300.* Seven duplex sources at 40-160 bp, all converged: S 344.7-369.3
+    pN, Lp 59.2-62.1 nm, C 99.0-100.6 nm and D 10.60-12.27 at 298 K (at 8065: 344.6-369.2,
+    59.1-62.0, 99.5-101.0, 10.50-12.19). The twist complement's truss median on the 100-bp
+    duplex is 1097 pN·nm/rad² (1090). Rerun at 8300, the joint fit that set the calibration
+    constants still rounds to `helix_rise_k` 850, `helix_rise_twist_k` 45 and
+    `axis_bend_lp_scale` 1.13 (optima 847.6, 43.2, 1.128), and the `twist_complement_k` bracket
+    still keeps 1145 (C 99.9-100.2 nm, against 97.0-97.3 at 1120 and 102.6-103.1 at 1170); none
+    is changed. `twist_scale`, which acts only with the complement off, has its optimum at
+    0.0336 (0.0352 at 8065) and is left at 0.035.
+  - The docs, the parameter notes and the About figures say so (docs/physics.md, "Adopted
+    physics values"; the twist-stretch coupling now reads 10.6-12.3). Two comments that listed
+    the adopted `curl_scale` as 0.05 and 0.1 now give 0.0159.
+  - *Tests.* The no-map relax regression is re-pinned to the bits at 8300 (energy
+    0x4078_a884_712e_3e68, coordinates 0x83b3_7c8b_33e9_2ccb), which cb14c3a also computes at
+    8300; at 8065 this tree still gives the old pins. The edited-flag test now checks that the
+    energy and the coordinates change, since at 8300 both solves take 20013 iterations.
+
 - **The macOS build, and the app as an installed Mac app.**
   - *One command.* `scripts/bundle_macos.sh` checks the machine first (macOS, the Xcode
     command-line tools, Rust and its version against `rust-version`) and prints the command

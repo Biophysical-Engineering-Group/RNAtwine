@@ -101,12 +101,18 @@ is `1/2 k_bend theta^2 / l` with `l` in oU, and the continuum form is `1/2 EI th
 
 ### Adopted physics values
 
-`K_DIAGONAL_BEND` = 8065.0, `CURL_SCALE` = 0.05 and `K_STACK_SCALE` = 4.0 are what
-`configs/adopted.toml` sets for `k_diagonal_bend`, `curl_scale` and `k_stack_scale`. They are
-tuned together against deposited structures (7PTL, 7PTK and EMD-13592) and are the single
-source that `Flags::adopted()`, `Flags::default()` and `pipeline::K_STACK_SCALE_DEFAULT` read.
-They are tuned values rather than measurements. The knob keeps `Measured` provenance, so a
-departure is reported as leaving 8065.0.
+`K_DIAGONAL_BEND` = 8300.0, `CURL_SCALE` = 0.0159 and `K_STACK_SCALE` = 4.0 are what
+`configs/adopted.toml` sets for `k_diagonal_bend`, `curl_scale` and `k_stack_scale`, and are the
+single source that `Flags::adopted()`, `Flags::default()` and `pipeline::K_STACK_SCALE_DEFAULT`
+read. `K_DIAGONAL_BEND` is fitted to duplex mechanics alone. With the five duplex-calibration
+constants held at their values (below), the relaxed imported duplex of 40, 60 and 100 bp was
+fitted to the calibration's own targets at 298 K (S 350 ± 100 pN, Lp 60 ± 3 nm, C 100 ± 5 nm,
+D 11.5 ± 3.3, each residual weighted by 1/half-width) over `k_diagonal_bend` 4000-16000 pN/nm.
+The minimum of the parabola through 7000-9000 is 8332 (8329 with 160 bp added, read
+tension-only as the calibration reads it), rounded to 8300 as the other calibration constants are. No deposited structure enters the fit. Until 2026-12-05 it
+was 8065.0, from a screen against 7PTL, 7PTK and EMD-13592. The knob keeps `Measured`
+provenance, so a departure is reported as leaving 8300.0. `CURL_SCALE` is kT over the variance
+of the 46 curl records in five deposits (`units::CURL_SCALE`).
 
 `K_STACK_SCALE` was 0.25 until P8f (2026-10-27). At 0.25 the stems that carry a joining kissing
 loop bent 52–67° in the ROAD 3H-4DT ring of 3 (20–25° in the observed ring of 5) at about a quarter
@@ -117,8 +123,8 @@ the truss alone delivers 27.4 nm at 4.0 (14.4 nm at 0.25) and truss + axis_bend 
 measured dsRNA range of 57-72 nm (Lipfert et al. 2014; Abels et al. 2005; Kebbekus et al. 1995).
 
 The builder emits `model::build::K_DIAGONAL_BEND_SOFT` = 459.5 on the bend-sensitive
-diagonal, and `k_diagonal_bend` rescales those edges: `None` leaves 459.5, and `Some(8065.0)`
-is the tuned stiffness.
+diagonal, and `k_diagonal_bend` rescales those edges: `None` leaves 459.5, and `Some(8300.0)`
+is the adopted stiffness, fitted to duplex mechanics (above).
 
 ---
 
@@ -530,11 +536,10 @@ a bending persistence length in the measured 57-72 nm range. Three changes carry
   it (every crossover seam of a multi-helix tile, 287-1290 pN·nm/rad²), which the log's
   `twist complement` line counts. The step rests at its built twist.
 
-On the 100-bp duplex the truss median is 1090 pN·nm/rad², the same from every source. Seven
+On the 100-bp duplex the truss median is 1097 pN·nm/rad², the same from every source. Seven
 sources (the drawing, two imports, the regularised drawing and three scattered drawings) at 40,
-60, 100 and 160 bp, 298 K, all converged: S 345-369 pN, Lp 59.1-62.0 nm, C 99.5-101.0 nm,
-D 10.5-12.2. `K*` = 1120 and 1170 give C about 97.6 and
-103.3 nm.
+60, 100 and 160 bp, 298 K, all converged (`k_diagonal_bend` 8300): S 345-369 pN, Lp 59.2-62.1
+nm, C 99.0-100.6 nm, D 10.6-12.3. `K*` = 1120 and 1170 give C about 97.1 and 102.8 nm.
 
 ### Axis curvature (`solve/curvature.rs`)
 

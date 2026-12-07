@@ -5,7 +5,7 @@
 # against the hinge. Handing the model a closed clasp with coaxial chaining on reopens it.
 #
 # A different calibration from configs/adopted.toml (k_stack_scale 4.0,
-# k_diagonal_bend 8065.0, curl_scale 0.1): both are kept. The stiffness values below were
+# k_diagonal_bend 8300.0, curl_scale 0.0159): both are kept. The stiffness values below were
 # made under the legacy geometry and are pinned here, not inherited. The loop template is
 # the built-in motif, as on the adopted path, so no reference design is read.
 

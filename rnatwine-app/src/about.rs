@@ -55,7 +55,7 @@ pub fn figures() -> Vec<(&'static str, String)> {
         ("bending persistence length", "59\u{2013}62 nm".to_string()),
         ("stretch modulus", "345\u{2013}369 pN".to_string()),
         ("twist persistence length", "100 nm".to_string()),
-        ("twist\u{2013}stretch coupling", "10.5\u{2013}12.2".to_string()),
+        ("twist\u{2013}stretch coupling", "10.6\u{2013}12.3".to_string()),
         ("crossover rest length", format!("{CROSSOVER_REST_NM:.3} nm")),
         ("helix capsule radius", format!("{HELIX_RADIUS_NM:.2} nm")),
         ("closest approach of two sites", format!("{CONTACT_D0_NM:.2} nm")),

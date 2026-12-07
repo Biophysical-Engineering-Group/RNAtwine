@@ -189,8 +189,9 @@ pub fn tuned_flags() -> Vec<Row> {
             value: f.k_diagonal_bend.unwrap_or(f64::NAN),
             unit: "pN/nm",
             provenance: Provenance::Measured,
-            note: "Tuned against deposited structures together with k_stack_scale and \
-                   curl_scale; the legacy value is the measured/fitted 459.5 (919.0 \
+            note: "Fitted to duplex mechanics alone (the duplex calibration's stretch, \
+                   bend, twist and twist-stretch targets; no deposited structure); the \
+                   legacy value is the measured/fitted 459.5 (919.0 \
                    halved). Applied to the bend-sensitive diagonal only — twist is a \
                    zero-energy mode of this truss, so stiffening the other diagonal \
                    changes nothing.",
@@ -200,8 +201,8 @@ pub fn tuned_flags() -> Vec<Row> {
             value: f.k_stack_scale,
             unit: "",
             provenance: Provenance::Measured,
-            note: "Tuned against deposited structures together with k_diagonal_bend \
-                   and curl_scale; the legacy value is 1/30. The staged route's 1.0 is \
+            note: "Tuned against deposited structures together with curl_scale and the \
+                   earlier bend diagonal; the legacy value is 1/30. The staged route's 1.0 is \
                    not reachable here.",
         },
     ]

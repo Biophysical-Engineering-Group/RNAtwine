@@ -602,10 +602,12 @@ pub static FLAGS: &[FlagSpec] = &[
         set: |f, v| v.opt_float().map(|x| f.k_diagonal_bend = x),
         help: "rescales the bend-sensitive stretch diagonal",
         note: Some(
-            "TUNED VALUE — the adopted config sets 8065.0 (units::K_DIAGONAL_BEND), validated \
-             against deposited structures together with k_stack_scale = 0.25 (adopted 4.0 since P8f) and curl_scale = \
-             0.1. The legacy value is the measured/fitted 459.5, the unsoftened 919.0 halved \
-             (\"bending at 50%\"), which the builder emits. Applied to the bend-sensitive \
+            "FITTED VALUE — the adopted config sets 8300.0 (units::K_DIAGONAL_BEND), fitted to \
+             duplex mechanics alone: the stretch modulus, bending and twist persistence lengths \
+             and twist-stretch coupling of a relaxed 40-100 bp duplex, no deposited structure \
+             (8065.0 before, from a screen against deposited structures). The legacy value is \
+             the measured/fitted 459.5, the unsoftened 919.0 halved (\"bending at 50%\"), \
+             which the builder emits. Applied to the bend-sensitive \
              diagonal only: twist is a zero-energy mode of this truss, so stiffening the other \
              diagonal changes nothing. The selector matches EITHER build-time value, because a \
              selector keyed only on 919.0 finds nothing and the override silently no-ops.",
@@ -628,9 +630,9 @@ pub static FLAGS: &[FlagSpec] = &[
         set: |f, v| v.float().map(|x| f.k_stack_scale = x),
         help: "rescales stretch edges already built at units::K_STACK",
         note: Some(
-            "The adopted value is 0.25 (units::K_STACK_SCALE, read by \
-             pipeline::K_STACK_SCALE_DEFAULT), tuned against deposited structures together \
-             with k_diagonal_bend and curl_scale; the legacy value is 1/30 = 0.033333. The staged \
+            "The adopted value is 4.0 since P8f (units::K_STACK_SCALE, read by \
+             pipeline::K_STACK_SCALE_DEFAULT), first tuned at 0.25 against deposited structures \
+             together with the earlier bend diagonal and curl scale; the legacy value is 1/30 = 0.033333. The staged \
              route's 1.0 is not reachable here. Applied by RESCALING matched edges, never by \
              rebuilding, and the selector matches on the unscaled K_STACK to 5%: a value that \
              leaves an edge within 5% of K_STACK will be applied twice on a second pass.",

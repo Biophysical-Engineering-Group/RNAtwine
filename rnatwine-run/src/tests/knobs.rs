@@ -367,7 +367,7 @@ fn the_adopted_values_are_the_ones_the_config_file_names() {
     let a = Flags::adopted();
     assert_eq!(get(&a, "curl_scale"), Some(Value::Float(0.0159)));
     assert_eq!(get(&a, "propeller_scale"), Some(Value::Float(0.15)));
-    assert_eq!(get(&a, "k_diagonal_bend"), Some(Value::OptFloat(Some(8065.0))));
+    assert_eq!(get(&a, "k_diagonal_bend"), Some(Value::OptFloat(Some(8300.0))));
     assert_eq!(get(&a, "k_stack_scale"), Some(Value::Float(4.0)));
     assert_eq!(get(&a, "kl_fixture"), Some(Value::Bool(true)));
 }

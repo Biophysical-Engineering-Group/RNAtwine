@@ -2094,8 +2094,8 @@ every one had a mirrored step at the start and every one was unwound, while 7 en
 mirrored steps elsewhere that no start had.
 
 - *Why a band.* Unbanded, a full turn of unwinding is merely expensive, and the truss lets a step
-  buy it on the bend-sensitive diagonal: `K_DIAGONAL_BEND` 8065 against the rung's effective
-  7.5e4 prices unwinding 9.3x below unpairing, the reverse of RNA's order.
+  buy it on the bend-sensitive diagonal: `K_DIAGONAL_BEND` 8300 against the rung's effective
+  7.5e4 prices unwinding 9.0x below unpairing, the reverse of RNA's order.
 - *Source.* Per-step twist of every in-stack step of two deposited RNA origami, read with the
   derived axis (`fit_segment`'s Kabsch rotation, third column), 391 steps: median 33.176, sd 2.227,
   1st/99th percentiles 29.075/41.116 deg/step. The band is that central 98% interval about the

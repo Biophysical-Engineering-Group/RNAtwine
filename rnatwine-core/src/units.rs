@@ -125,15 +125,18 @@ pub const CURL_SCALE_LEGACY: f64 = 0.5;
 /// 2026-09-29 screen; 0.25 before.
 pub const PROPELLER_SCALE: f64 = 0.15;
 /// `k_diagonal_bend` from `configs/adopted.toml`, pN/nm: the bend-sensitive
-/// diagonal stiffness, tuned against deposited structures together with
-/// [`CURL_SCALE`] and [`K_STACK_SCALE`]. Applies to the diagonal edges only;
-/// loop closure is insensitive to it.
-pub const K_DIAGONAL_BEND: f64 = 8065.0;
+/// diagonal stiffness, fitted to duplex mechanics alone. With the duplex-calibration
+/// constants held, a relaxed 40-100 bp duplex was fitted to the calibration's targets
+/// (stretch modulus, bending and twist persistence lengths, twist-stretch coupling at
+/// 298 K); the optimum, 8332, is rounded to 8300. No deposited structure enters the fit
+/// (8065.0 before, from a screen against deposited structures). Applies to the diagonal
+/// edges only; loop closure is insensitive to it.
+pub const K_DIAGONAL_BEND: f64 = 8300.0;
 /// `k_stack_scale` from `configs/adopted.toml`: the truss rescale applied to
 /// edges built at [`K_STACK`]. Tuned at 0.25 against deposited structures together
-/// with [`K_DIAGONAL_BEND`] and [`CURL_SCALE`]; raised to 4.0 in P8f (2026-10-27) so the
-/// stems that carry joining kissing loops resist bending (ROAD 3H-4DT closes as the
-/// observed ring of 5). At 4.0 the 7PTL, 7PTK and EMD-13592 fits are unchanged.
+/// with the earlier bend diagonal (8065.0) and curl scale (0.05); raised to 4.0 in P8f
+/// (2026-10-27) so the stems that carry joining kissing loops resist bending (ROAD 3H-4DT
+/// closes as the observed ring of 5). At 4.0 the 7PTL, 7PTK and EMD-13592 fits are unchanged.
 pub const K_STACK_SCALE: f64 = 4.0;
 /// `k_stack_scale` in the legacy set.
 pub const K_STACK_SCALE_LEGACY: f64 = 1.0 / 30.0;

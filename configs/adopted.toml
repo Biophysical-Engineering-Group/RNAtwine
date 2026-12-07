@@ -39,7 +39,14 @@ steric_relief = true
 # Curl stiffness from the spread of the 46 curl records in five deposits (kT over the variance,
 # a lower bound); 0.05 before, from a screen against 7PTL, 7PTK and EMD-13592 (2026-09-29).
 curl_scale = 0.0159
-k_diagonal_bend = 8065.0
+# Bend-sensitive diagonal stiffness, pN/nm, from duplex mechanics alone (2026-12-05): with the
+# five duplex-calibration constants below held, the relaxed imported duplex (40, 60 and 100 bp)
+# was fitted to the calibration's targets at 298 K (S 350 +/- 100 pN, Lp 60 +/- 3 nm, C 100 +/- 5
+# nm, D 11.5 +/- 3.3, each residual weighted by 1/half-width) over k_diagonal_bend 4000-16000.
+# The minimum of the parabola through 7000-9000 is 8332 (8329 with 160 bp, read tension-only as
+# the calibration reads it), rounded to 8300 as the other calibration constants are. No deposited
+# structure enters the fit; it replaces 8065.0. The scan: kdiag_mechanics_refit.csv (2026-12-05).
+k_diagonal_bend = 8300.0
 k_stack_scale = 4.0
 kl_family = ""
 
@@ -55,8 +62,9 @@ plain_maxiter = 4000000
 propeller_scale = 0.15
 twist_axis = "one_turn"
 # The duplex calibration (refactor step R14, 2026-11-09): a dsRNA duplex relaxes to Lipfert's
-# stretch modulus, torsional persistence and twist-stretch coupling (S 345-369 pN, C 99.5-101
-# nm, D 10.5-12.2 at 298 K) and a bending persistence length of 59-62 nm, on all seven duplex
+# stretch modulus, torsional persistence and twist-stretch coupling (S 345-369 pN, C 99.0-100.6
+# nm, D 10.6-12.3 at 298 K, rerun at k_diagonal_bend 8300) and a bending persistence length of
+# 59-62 nm, on all seven duplex
 # sources (drawn, imported, regularised, scattered) at 40-160 bp. The twist term carries each
 # step's rise (helix_rise_k, read on the offset-cancelling stencil) and its rise-twist coupling
 # (helix_rise_twist_k); the axis-bend term is scaled to the persistence length. Each twist

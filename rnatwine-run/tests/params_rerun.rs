@@ -85,11 +85,10 @@ fn an_edited_flag_reaches_the_solver_and_changes_the_result() {
     // The flags each run recorded are the flags it was given.
     assert_eq!(a.flags, base);
     assert_eq!(b.flags, changed);
-    // And the solver actually did something different.
-    assert_ne!(
-        a.report.n_iter, b.report.n_iter,
-        "the edit did not reach the solver: identical iteration counts"
-    );
+    // And the solver actually did something different: the energy and the coordinates.
+    // (Not the iteration count: at k_diagonal_bend 8300 both solves of this design take 20013.)
+    assert_ne!(a.energy.to_bits(), b.energy.to_bits(), "the edit did not reach the solver");
+    assert!(a.pos.as_slice() != b.pos.as_slice(), "the edit did not reach the solver");
 }
 
 #[test]
